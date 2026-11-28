@@ -120,7 +120,7 @@
 		"eslint-plugin-regexp": "3.3.3",
 		"husky": "9.1.7",
 		"jsdom": "31.0.1",
-		"knip": "6.48.0",
+		"knip": "6.49.0",
 		"oracledb": "26.0.0",
 		"oxfmt": "0.80.0",
 		"oxlint": "1.95.0",
