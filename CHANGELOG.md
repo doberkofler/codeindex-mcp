@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.24.0](https://github.com/doberkofler/codeindex-mcp/compare/v0.23.0...v0.24.0) (2026-12-03)
+
+### Fixed
+
+* **cli:** pool OpenCode MCP installs and preserve local settings ([f15839e](https://github.com/doberkofler/codeindex-mcp/commit/f15839ec6c6710d63a56aedfbbe9f4b3e5950eaf)), closes [#161](https://github.com/doberkofler/codeindex-mcp/issues/161)
+* **index:** coalesce watcher changes during refreshes ([bf4fb7d](https://github.com/doberkofler/codeindex-mcp/commit/bf4fb7dafadda7fba568b4a18f5eac86dd77f4ba)), closes [#164](https://github.com/doberkofler/codeindex-mcp/issues/164)
+* **index:** renew the build lease outside extraction ([75f3ba3](https://github.com/doberkofler/codeindex-mcp/commit/75f3ba30d112e528e6fd57188ac6ca9f48c02548)), closes [#162](https://github.com/doberkofler/codeindex-mcp/issues/162)
+* **index:** verify freshness and sample build resources from the host ([8b677c2](https://github.com/doberkofler/codeindex-mcp/commit/8b677c22853d6c90d7bf11aabcf186733436fbc3)), closes [#163](https://github.com/doberkofler/codeindex-mcp/issues/163)
+* **storage:** reduce SQLite refresh write amplification ([bf55cdb](https://github.com/doberkofler/codeindex-mcp/commit/bf55cdbce0eb23c3f6749cd667e46afa3f8dec48)), closes [#165](https://github.com/doberkofler/codeindex-mcp/issues/165)
+
 ## [0.23.0](https://github.com/doberkofler/codeindex-mcp/compare/v0.22.2...v0.23.0) (2026-11-27)
 
 ### Fixed
