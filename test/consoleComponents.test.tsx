@@ -8,7 +8,7 @@ import {StatusChip} from '../src/ui/console/components/StatusChip.tsx';
 import {TimeSeriesChart} from '../src/ui/console/components/TimeSeriesChart.tsx';
 import {ToolDialog} from '../src/ui/console/components/ToolDialog.tsx';
 import {createConsoleTheme} from '../src/ui/console/theme.ts';
-import {installBrowserStubs, renderWithProviders, statusOf, toolOf} from './helpers/consoleUi.tsx';
+import {installBrowserStubs, renderWithProviders, statusOf, timestamp, toolOf} from './helpers/consoleUi.tsx';
 
 const {restoreOverlayTrigger} = vi.hoisted(() => ({restoreOverlayTrigger: vi.fn<() => void>()}));
 
@@ -33,6 +33,14 @@ const chartSeries = [
 		points: [{x: Date.parse('2026-10-24T10:15:00.000Z'), y: 1}],
 	},
 ];
+
+const {freshness, scope} = statusOf();
+const updatingFreshness = {...freshness, state: 'updating'} as const;
+const dirtyScope = {
+	...scope,
+	adapters: scope.adapters.map((adapter) => ({...adapter, freshness: {...adapter.freshness, state: 'updating' as const}})),
+};
+const activity = {reason: 'change', force: false, adapterIds: ['typescript'], adapterId: 'typescript', startedAt: timestamp} as const;
 
 describe('console presentational components', () => {
 	afterEach(cleanup);
@@ -68,15 +76,23 @@ describe('console presentational components', () => {
 	});
 
 	it.each([
-		[statusOf(), 'Live and current'],
-		[statusOf({state: 'building', building: true}), 'Updating'],
-		[statusOf({freshness: {...statusOf().freshness, state: 'updating'}}), 'Updating'],
-		[statusOf({freshness: {...statusOf().freshness, state: 'stale'}}), 'Stale'],
-		[statusOf({state: 'absent', freshness: {...statusOf().freshness, state: 'unknown'}}), 'Index unavailable'],
-	] as const)('maps index status to the status chip', (status, label) => {
+		['Live and current', statusOf(), false],
+		['Update queued', statusOf({freshness: updatingFreshness}), false],
+		['Update queued · TypeScript / JavaScript', statusOf({freshness: updatingFreshness, scope: dirtyScope}), false],
+		['Update queued · TypeScript / JavaScript', statusOf({building: true, activity: {...activity, phase: 'waiting', adapterId: null}}), false],
+		['Update queued · workspace', statusOf({activity: {...activity, phase: 'waiting', adapterId: null, adapterIds: null}}), false],
+		['Update queued · 2 adapters', statusOf({activity: {...activity, phase: 'waiting', adapterId: null, adapterIds: ['typescript', 'oracle']}}), false],
+		['Scanning TypeScript / JavaScript', statusOf({activity: {...activity, phase: 'scanning'}}), true],
+		['Indexing oracle', statusOf({activity: {...activity, phase: 'building', adapterId: 'oracle'}}), true],
+		['Publishing workspace index', statusOf({activity: {...activity, phase: 'publishing', adapterId: null}}), true],
+		['Update in progress', statusOf({state: 'building', building: true}), true],
+		['Stale', statusOf({freshness: {...freshness, state: 'stale'}}), false],
+		['Index unavailable', statusOf({state: 'absent', freshness: {...freshness, state: 'unknown'}}), false],
+	] as const)('renders the status chip "%s" with a spinner only for active work', (label, status, running) => {
 		renderWithProviders(<StatusChip status={status} />);
 
 		expect(screen.getByText(label)).not.toBeNull();
+		expect(screen.queryAllByRole('progressbar', {hidden: true})).toHaveLength(running ? 1 : 0);
 	});
 
 	it('renders empty and populated time series charts', () => {

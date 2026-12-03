@@ -8,7 +8,6 @@ import {
 	ListItemButton,
 	ListItemIcon,
 	ListItemText,
-	LinearProgress,
 	Stack,
 	Toolbar,
 	Tooltip,
@@ -27,6 +26,7 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import TerminalIcon from '@mui/icons-material/Terminal';
 import {useState, type ReactNode} from 'react';
 import {type ConsoleSnapshotType} from '../../transports/console/contracts.ts';
+import {IndexUpdateBanner} from './components/IndexUpdateBanner.tsx';
 import {StatusChip} from './components/StatusChip.tsx';
 import {shortId} from './format.ts';
 import {rememberOverlayTrigger, restoreOverlayTrigger} from './overlayFocus.ts';
@@ -179,7 +179,7 @@ export const AppShell = ({snapshot, view, themeMode, children, onViewChange, onT
 							</IconButton>
 						)}
 						<Typography sx={{flex: 1, fontWeight: 700}}>{NAV_ITEMS.find((item) => item.view === view)?.label ?? 'Code Index'}</Typography>
-						<Box sx={{display: {xs: 'none', sm: 'block'}}}>
+						<Box sx={{display: {xs: 'none', sm: 'block'}, minWidth: 0}}>
 							<StatusChip status={snapshot.status} />
 						</Box>
 						<Tooltip title={`Theme: ${themeMode}`}>
@@ -199,21 +199,7 @@ export const AppShell = ({snapshot, view, themeMode, children, onViewChange, onT
 						</Tooltip>
 					</Toolbar>
 				</AppBar>
-				{snapshot.status.activity === null ? null : (
-					<Box sx={{px: {xs: 2, sm: 3, lg: 4}, pt: 2, maxWidth: 1_600, mx: 'auto'}}>
-						<Box sx={{p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: 2, bgcolor: 'background.paper'}}>
-							<Stack direction="row" spacing={1} sx={{mb: 1, justifyContent: 'space-between'}}>
-								<Typography variant="body2" sx={{fontWeight: 700}}>
-									{snapshot.status.activity.phase} {snapshot.status.activity.adapterId ?? 'workspace'}
-								</Typography>
-								<Typography variant="caption" color="text.secondary">
-									{snapshot.status.activity.force ? 'forced rebuild' : snapshot.status.activity.reason}
-								</Typography>
-							</Stack>
-							<LinearProgress />
-						</Box>
-					</Box>
-				)}
+				<IndexUpdateBanner status={snapshot.status} />
 				<Box component="main" sx={{p: {xs: 2, sm: 3, lg: 4}, maxWidth: 1_600, mx: 'auto'}}>
 					{children}
 				</Box>

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import {cleanup, screen, waitForElementToBeRemoved} from '@testing-library/react';
+import {cleanup, screen, waitForElementToBeRemoved, within} from '@testing-library/react';
 import {userEvent} from '@testing-library/user-event';
 import {type ReactElement} from 'react';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -40,6 +40,12 @@ const analyticsElement = (
 		onWindowChange={props.onWindowChange}
 		onSelectTool={props.onSelectTool}
 	/>
+);
+
+const shellWithStatus = (status: ConsoleSnapshotType['status']): ReactElement => (
+	<AppShell snapshot={snapshotOf({status})} view="analytics" themeMode="dark" onViewChange={noop} onThemeModeChange={noop} onRefresh={noop}>
+		<div>page body</div>
+	</AppShell>
 );
 
 // oxlint-disable-next-line eslint/max-lines-per-function -- Page scenarios share fixtures and browser stubs across the file.
@@ -385,6 +391,29 @@ describe('console pages', () => {
 	});
 
 	describe('console shell navigation', () => {
+		it('shows matching update phases in the toolbar and live banner', () => {
+			const activity = {reason: 'change', force: false, adapterIds: ['typescript'], startedAt: timestamp} as const;
+			const {rerender} = renderWithProviders(shellWithStatus(statusOf({activity: {...activity, phase: 'waiting', adapterId: null}})), 'dark');
+			const toolbar = within(screen.getByRole('banner'));
+			const notice = within(screen.getByRole('status'));
+			const queuedLabel = 'Update queued · TypeScript / JavaScript';
+
+			expect(toolbar.getByText(queuedLabel)).not.toBeNull();
+			expect(notice.getByText(queuedLabel)).not.toBeNull();
+			expect(notice.getByText('No action needed.')).not.toBeNull();
+			expect(notice.queryByRole('progressbar')).toBeNull();
+
+			rerender(shellWithStatus(statusOf({activity: {...activity, phase: 'building', adapterId: 'typescript'}})));
+			const runningLabel = 'Indexing TypeScript / JavaScript';
+			expect(toolbar.getByText(runningLabel)).not.toBeNull();
+			expect(notice.getByText(runningLabel)).not.toBeNull();
+			expect(notice.getByRole('progressbar', {name: 'Index update in progress'})).not.toBeNull();
+
+			rerender(shellWithStatus(statusOf()));
+			expect(toolbar.getByText('Live and current')).not.toBeNull();
+			expect(notice.queryByText('No action needed.')).toBeNull();
+		});
+
 		it('renders desktop navigation and dispatches every control', async () => {
 			const onViewChange = vi.fn<(view: ViewType) => void>();
 			const onThemeModeChange = vi.fn<(mode: ThemeModeType) => void>();
