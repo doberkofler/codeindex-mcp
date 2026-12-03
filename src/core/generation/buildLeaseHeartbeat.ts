@@ -1,3 +1,5 @@
+export const BUILD_LEASE_RENEW_MS = 3000;
+
 export type BuildLeaseHeartbeatFailureType = 'lost' | 'error';
 
 /**

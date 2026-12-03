@@ -7,19 +7,20 @@ import {Client} from '@modelcontextprotocol/client';
 import {afterEach, describe, expect, it} from 'vitest';
 import {verifyPublishedIndex} from '../src/core/generation/verifyIndex.ts';
 import {IndexDatabase} from '../src/core/storage/database.ts';
+import {BUILD_LEASE_TTL_MS} from '../src/core/storage/databaseLease.ts';
 import {type EnvelopeType, textOf} from './helpers/mcpConnection.ts';
 import {type ProcessExitType, TappedStdioTransport} from './helpers/tappedStdioTransport.ts';
 
 const DIST_ENTRY = path.resolve(import.meta.dirname, '..', 'dist', 'mcp.mjs');
 const POLL_INTERVAL_MS = 20;
 const WAIT_TIMEOUT_MS = 30_000;
-const HEARTBEAT_WINDOW_MS = 3500;
 const EXTENDED_LEASE_MS = 60_000;
 const LEGACY_OBSERVER_WINDOW_MS = 15_500;
 const WRITER_TIMEOUT_WINDOW_MS = 5500;
 const FIXTURE_FILE_COUNT = 1200;
 const SOURCE_FILES = 4;
 const CONTENTION_SYMBOL = 'leaseContention1199';
+const TAKEOVER_SYMBOL = 'afterLeaseTakeover';
 
 type LeaseType = Readonly<{
 	ownerId: string;
@@ -103,14 +104,14 @@ const processEnvironmentOf = (workspace: WorkspaceType): Record<string, string> 
 	};
 };
 
-const openProcess = async (workspace: WorkspaceType): Promise<ProcessType> => {
+const openProcess = async (workspace: WorkspaceType, configPath?: string): Promise<ProcessType> => {
 	if (!existsSync(DIST_ENTRY)) {
 		throw new Error(`Built MCP entry is missing: ${DIST_ENTRY}. Run pnpm build first.`);
 	}
 
 	const transport = new TappedStdioTransport({
 		command: process.execPath,
-		args: [DIST_ENTRY],
+		args: configPath === undefined ? [DIST_ENTRY] : [DIST_ENTRY, '--config', configPath],
 		env: processEnvironmentOf(workspace),
 		cwd: workspace.root,
 	});
@@ -187,7 +188,14 @@ const generationRows = (inspector: DatabaseSync): readonly GenerationStateType[]
 		.all()
 		.map((row) => ({id: String(row['id']), state: String(row['state'])}));
 
-const publishedRows = (inspector: DatabaseSync): readonly GenerationStateType[] => generationRows(inspector).filter((row) => row.state === 'published');
+const onlyLease = (inspector: DatabaseSync): LeaseType => {
+	const leases = leaseRows(inspector);
+	const lease = leases.at(0);
+	if (leases.length !== 1 || lease === undefined) {
+		throw new Error('Expected exactly one build lease');
+	}
+	return lease;
+};
 
 const assertPublishedGenerationConsistent = (inspector: DatabaseSync, generationId: string): void => {
 	const databasePath = inspector.location();
@@ -216,8 +224,8 @@ const writeContentionSources = (workspace: WorkspaceType): void => {
 	}
 };
 
-const seedPublication = async (workspace: WorkspaceType): Promise<PublicationSeedType> => {
-	const process = await openProcess(workspace);
+const seedPublication = async (workspace: WorkspaceType, configPath?: string): Promise<PublicationSeedType> => {
+	const process = await openProcess(workspace, configPath);
 
 	try {
 		const status = await waitForStatus(process.client, (current) => current.ready && current.refresh === 'current', 'seed publication');
@@ -232,6 +240,41 @@ const seedPublication = async (workspace: WorkspaceType): Promise<PublicationSee
 	} finally {
 		await process.stop();
 	}
+};
+
+const createExtractionGate = (workspace: WorkspaceType): string => {
+	const directory = path.dirname(workspace.database);
+	const configPath = path.join(directory, 'codeindex.json');
+	writeFileSync(configPath, JSON.stringify({extractor: {id: 'typescript', module: './gatedAdapter.mjs'}}));
+	writeFileSync(
+		path.join(directory, 'gatedAdapter.mjs'),
+		`
+			import {existsSync, writeFileSync} from 'node:fs';
+			import {codeIndexAdapter as typescript} from ${JSON.stringify(import.meta.resolve('@codeindex/adapter-typescript'))};
+
+			export const codeIndexAdapter = {
+				manifest: typescript.manifest,
+				create() {
+					const adapter = typescript.create();
+					return {
+						...adapter,
+						build(...args) {
+							const gate = new URL('./hold-extraction', import.meta.url);
+							if (existsSync(gate)) {
+								writeFileSync(new URL('./extracting-' + process.pid, import.meta.url), '');
+								const signal = new Int32Array(new SharedArrayBuffer(4));
+								while (existsSync(gate)) {
+									Atomics.wait(signal, 0, 0, 20);
+								}
+							}
+							return adapter.build(...args);
+						},
+					};
+				},
+			};
+		`,
+	);
+	return configPath;
 };
 
 const assertContenderReadsUntilCommit = async (reader: ProcessType, seed: PublicationSeedType, transactionStartedAt: number): Promise<void> => {
@@ -304,78 +347,40 @@ const assertReaderServesPublishedGeneration = async (
 	expect(leaseRows(inspector)).toHaveLength(1);
 };
 
-const killOwnerAndAssertNoPublication = async (live: LiveBuildType, inspector: DatabaseSync, generationId: string): Promise<LeaseType> => {
-	expect(live.owner.transport.signal('SIGKILL')).toBe(true);
-	await live.owner.transport.exit;
+const assertBlockedReader = async (reader: ProcessType, inspector: DatabaseSync, lease: LeaseType, seed: PublicationSeedType): Promise<void> => {
+	await waitForStatus(reader.client, (status) => status.refresh === 'building' && status.lease?.ownerId === lease.ownerId, 'initial lease');
 
-	const leases = leaseRows(inspector);
-	const deadLease = leases.at(0);
+	// The gate holds the extraction event loop until the test explicitly releases it.
+	await delay(BUILD_LEASE_TTL_MS);
+	const renewed = onlyLease(inspector);
+	expect(renewed).toMatchObject({ownerId: lease.ownerId, processId: lease.processId});
+	expect(renewed.heartbeatAt).not.toBe(lease.heartbeatAt);
+	await expect(statusOf(reader.client)).resolves.toMatchObject({ready: true, refresh: 'building', revision: seed.revision});
+	await expect(symbolsOf(reader.client, 'formatUser')).resolves.toContainEqual(expect.objectContaining({symbolId: seed.symbolId}));
+	await expect(symbolsOf(reader.client, TAKEOVER_SYMBOL)).resolves.toStrictEqual([]);
+};
 
-	expect(leases).toHaveLength(1);
-
-	if (deadLease === undefined) {
-		throw new Error('Dead owner lease disappeared');
+const assertDeadOwnerTakeover = async (reader: ProcessType, inspector: DatabaseSync, lease: LeaseType, seed: PublicationSeedType): Promise<void> => {
+	const deadLease = onlyLease(inspector);
+	expect(deadLease.ownerId).toBe(lease.ownerId);
+	const databasePath = inspector.location();
+	if (databasePath === null) {
+		throw new Error('Expected file-backed storage');
 	}
-
-	expect(publishedRows(inspector)).toStrictEqual([{id: generationId, state: 'published'}]);
-	expect(generationRows(inspector)).toStrictEqual([{id: generationId, state: 'published'}]);
-	assertPublishedGenerationConsistent(inspector, generationId);
-
-	return deadLease;
+	const marker = path.join(path.dirname(databasePath), `extracting-${String(reader.transport.pid)}`);
+	await waitFor('reader entering extraction after lease expiration', () => (existsSync(marker) ? true : null));
+	const successor = onlyLease(inspector);
+	expect(successor.processId).toBe(reader.transport.pid);
+	expect(Date.parse(successor.acquiredAt)).toBeGreaterThanOrEqual(Date.parse(deadLease.expiresAt));
+	expect(generationRows(inspector)).toStrictEqual([{id: seed.generationId, state: 'published'}]);
+	await expect(statusOf(reader.client)).resolves.toMatchObject({ready: true, refresh: 'building', revision: seed.revision});
 };
 
-const assertStaleLeaseIsNotRenewed = async (inspector: DatabaseSync, deadLease: LeaseType): Promise<void> => {
-	// Hold the dead lease open while proving its heartbeat does not advance.
-	// The next step expires it to trigger takeover.
-	inspector.prepare('update build_lease set expires_at = ? where owner_id = ?').run(new Date(Date.now() + EXTENDED_LEASE_MS).toISOString(), deadLease.ownerId);
-	await delay(HEARTBEAT_WINDOW_MS);
-	const staleLease = leaseRows(inspector).at(0);
-
-	if (staleLease === undefined) {
-		throw new Error('Stale owner lease disappeared');
-	}
-
-	expect(staleLease).toMatchObject({
-		ownerId: deadLease.ownerId,
-		acquiredAt: deadLease.acquiredAt,
-		heartbeatAt: deadLease.heartbeatAt,
-	});
-	expect(Date.parse(staleLease.expiresAt)).toBeGreaterThan(Date.now());
-};
-
-const expireLease = (inspector: DatabaseSync, ownerId: string): void => {
-	inspector.prepare('update build_lease set expires_at = ? where owner_id = ?').run(new Date(Date.now() - 1).toISOString(), ownerId);
-};
-
-const assertTakeoverPublication = async (
-	reader: ProcessType,
-	inspector: DatabaseSync,
-	previousRevision: number,
-	previousGenerationId: string,
-): Promise<void> => {
-	const takeover = await waitForStatus(
-		reader.client,
-		(status) =>
-			status.ready &&
-			status.refresh === 'current' &&
-			status.generationId !== null &&
-			status.revision !== null &&
-			status.revision > previousRevision &&
-			status.counts.files === SOURCE_FILES + FIXTURE_FILE_COUNT,
-		'waiting reader takeover publication',
-	);
-	const takeoverSymbols = await symbolsOf(reader.client, CONTENTION_SYMBOL);
-	const retainedSymbols = await symbolsOf(reader.client, 'formatUser');
-	const takeoverGeneration = takeover.generationId ?? '';
-
-	// Publication revises the stable generation identifier instead of replacing it.
-	expect(takeoverGeneration).toBe(previousGenerationId);
-	expect([...new Set(takeoverSymbols.map((item) => item.path))]).toStrictEqual(['src/lease-contention-1199.ts']);
-	expect(retainedSymbols.map((item) => item.name)).toContain('formatUser');
-	expect(publishedRows(inspector)).toStrictEqual([{id: takeoverGeneration, state: 'published'}]);
-	expect(generationRows(inspector)).toStrictEqual([{id: takeoverGeneration, state: 'published'}]);
+const assertTakeoverPublished = async (reader: ProcessType, inspector: DatabaseSync, seed: PublicationSeedType): Promise<void> => {
+	await waitForStatus(reader.client, (status) => status.refresh === 'current' && status.revision === seed.revision + 1, 'takeover publication');
+	await expect(symbolsOf(reader.client, TAKEOVER_SYMBOL)).resolves.toContainEqual(expect.objectContaining({name: TAKEOVER_SYMBOL}));
 	expect(leaseRows(inspector)).toStrictEqual([]);
-	assertPublishedGenerationConsistent(inspector, takeoverGeneration);
+	assertPublishedGenerationConsistent(inspector, seed.generationId);
 };
 
 describe('build lease contention', () => {
@@ -430,29 +435,31 @@ describe('build lease contention', () => {
 		expect(reader.transport.stderr).not.toContain('refresh_failed');
 	});
 
-	it('keeps one owner, serves readers, and takes over an expired dead lease without a half publication', async () => {
+	it('keeps a synchronously blocked extractor exclusive past the lease TTL and takes over after owner exit', async () => {
 		workspace = createWorkspace();
-		const seed = await seedPublication(workspace);
-		writeContentionSources(workspace);
-
+		const directory = path.dirname(workspace.database);
+		const configPath = createExtractionGate(workspace);
+		const seed = await seedPublication(workspace, configPath);
 		const database = inspectorOf(workspace);
 		inspector = database;
+		const gatePath = path.join(directory, 'hold-extraction');
+		writeFileSync(gatePath, '');
+		writeFileSync(path.join(workspace.root, 'src', 'lease-takeover.ts'), `export const ${TAKEOVER_SYMBOL} = 1;\n`);
 
-		const live = await startFrozenOwner(workspace, database);
-		({owner} = live);
+		owner = await openProcess(workspace, configPath);
+		const ownerMarker = path.join(directory, `extracting-${String(owner.transport.pid)}`);
+		await waitFor('owner entering synchronous extraction', () => (existsSync(ownerMarker) ? true : null));
+		const lease = onlyLease(database);
+		expect(lease.processId).toBe(owner.transport.pid);
 
-		expect(publishedRows(database)).toStrictEqual([{id: seed.generationId, state: 'published'}]);
-		expect(generationRows(database)).toStrictEqual([{id: seed.generationId, state: 'published'}]);
+		reader = await openProcess(workspace, configPath);
+		await assertBlockedReader(reader, database, lease, seed);
+		expect(existsSync(path.join(directory, `extracting-${String(reader.transport.pid)}`))).toBe(false);
 
-		reader = await openProcess(workspace);
-		await assertReaderServesPublishedGeneration(reader, database, live, seed.generationId);
-
-		const deadLease = await killOwnerAndAssertNoPublication(live, database, seed.generationId);
-		owner = undefined;
-
-		await assertStaleLeaseIsNotRenewed(database, deadLease);
-		expireLease(database, deadLease.ownerId);
-		await assertTakeoverPublication(reader, database, seed.revision, seed.generationId);
+		await owner.transport.terminate('SIGKILL');
+		await assertDeadOwnerTakeover(reader, database, lease, seed);
+		rmSync(gatePath);
+		await assertTakeoverPublished(reader, database, seed);
 	});
 
 	it('observes one in-place publication after a valid lease outlives the legacy deadline', async () => {
@@ -481,16 +488,10 @@ describe('build lease contention', () => {
 		expect(owner.transport.signal('SIGCONT')).toBe(true);
 		const published = await waitForStatus(
 			reader.client,
-			(status) =>
-				status.refresh === 'current' &&
-				status.generationId === seed.generationId &&
-				status.revision !== null &&
-				status.revision > seed.revision &&
-				status.counts.files === SOURCE_FILES + FIXTURE_FILE_COUNT,
-			'external in-place publication',
+			(status) => status.refresh === 'current' && status.revision === seed.revision + 1,
+			'external publication',
 		);
-
-		expect(published.generationId).toBe(seed.generationId);
+		expect(published).toMatchObject({generationId: seed.generationId, counts: {files: SOURCE_FILES + FIXTURE_FILE_COUNT}});
 		expect(generationRows(database)).toStrictEqual([{id: seed.generationId, state: 'published'}]);
 		await waitFor('owner lease release', () => (leaseRows(database).length === 0 ? true : null));
 		expect(reader.transport.stderr).not.toContain('refresh_failed');

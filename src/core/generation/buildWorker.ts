@@ -7,7 +7,7 @@ import {createLogger} from '../logging/logger.ts';
 import {type BuildReportType} from '../model.ts';
 import {startProcessSample} from '../resources/processSample.ts';
 import {BUILD_LEASE_TTL_MS, IndexDatabase, type DatabaseOpenContextType} from '../storage/database.ts';
-import {startBuildLeaseHeartbeat} from './buildLeaseHeartbeat.ts';
+import {startBuildLeaseHeartbeatWorker} from './buildLeaseHeartbeatWorker.ts';
 import {adapterTargets, type AdapterScanPlanType, type AdapterTargetType} from './adapterBuild.ts';
 import {adapterTargetsForScope} from './adapterRefresh.ts';
 import {buildFailureOf, type BuildFailureType, type BuildProjectContextType, runBuildStage} from './buildFailure.ts';
@@ -17,7 +17,6 @@ import {acquireOrObserveBuildLease, externalBuildReport} from './externalBuild.t
 import {createAdapterWatchPlans, mergeAdapterWatchPlans} from './adapterWatchPlans.ts';
 import {type BuildProgressType} from './buildProgress.ts';
 
-const LEASE_RENEW_MS = 3000;
 const debug = debugFor('worker');
 const logger = createLogger({minimumLevel: 'error'});
 
@@ -178,20 +177,18 @@ const compilerDriftsOf = (plans: readonly AdapterScanPlanType[]): readonly Build
 		plan.scan?.compilerDrift === true ? [{compilerVersion: plan.scan.compilerVersion, declaredCompilerVersion: plan.scan.declaredCompilerVersion}] : [],
 	);
 
-const databaseContextOf = (config: ConfigType, scans: readonly AdapterScanPlanType[]): DatabaseOpenContextType => ({
-	rootDir: config.rootDir,
-	projectId: config.projectId,
-	projects: configuredAdapters(config).map((adapter) => {
-		const scan = scans.find((plan) => plan.adapterId === adapter.id)?.scan ?? null;
-		return {
+const databaseContextOf = (config: ConfigType, context: DatabaseOpenContextType | undefined): DatabaseOpenContextType =>
+	context ?? {
+		rootDir: config.rootDir,
+		projectId: config.projectId,
+		projects: configuredAdapters(config).map((adapter) => ({
 			adapterId: adapter.id,
 			projectId: config.projectId,
 			projectFilePath: adapter.projectFilePath,
-			compilerVersion: scan?.compilerVersion ?? 'unknown',
-			extractorVersion: scan?.extractorVersion ?? 'unknown',
-		};
-	}),
-});
+			compilerVersion: 'unknown',
+			extractorVersion: 'unknown',
+		})),
+	};
 
 const completeWatchPlans = (
 	database: IndexDatabase,
@@ -211,13 +208,17 @@ const completeWatchPlans = (
 const performBuild = async (
 	request: BuildRequestType,
 	adapters: AdapterSetType,
-	onProgress?: (progress: BuildProgressType) => void,
-	openContext?: DatabaseOpenContextType,
+	runtime: Readonly<{
+		workerEntry: string;
+		onProgress?: (progress: BuildProgressType) => void;
+		openContext?: DatabaseOpenContextType | undefined;
+	}>,
 ): Promise<BuildWorkerMessageType> => {
+	const {workerEntry, onProgress, openContext} = runtime;
 	const sample = startProcessSample();
 	const executionContext = executionContextOf(request.cancellationBuffer);
 	let database: IndexDatabase | undefined;
-	let stopHeartbeat: (() => void) | undefined;
+	let stopHeartbeat: (() => Promise<void>) | undefined;
 	let leaseAcquired = false;
 	let scans: readonly AdapterScanPlanType[] = [];
 	let watchPlanUpdates: readonly AdapterWatchPlanType[] = [];
@@ -229,9 +230,8 @@ const performBuild = async (
 
 	try {
 		debug('opening database');
-		const candidate = runBuildStage('persistence', () =>
-			IndexDatabase.openForBuild(request.config.databasePath, openContext ?? databaseContextOf(request.config, scans)),
-		);
+		const context = databaseContextOf(request.config, openContext);
+		const candidate = runBuildStage('persistence', () => IndexDatabase.openForBuild(request.config.databasePath, context));
 		database = candidate;
 		debug('database opened');
 		const targets = adapterTargets(request.config, adapters);
@@ -252,13 +252,14 @@ const performBuild = async (
 		}
 
 		leaseAcquired = true;
-		stopHeartbeat = startBuildLeaseHeartbeat({
-			renew: () => database?.renewBuildLease(request.ownerId, BUILD_LEASE_TTL_MS) ?? false,
-			intervalMs: LEASE_RENEW_MS,
-			onFailure: (failure, error): void => {
-				debug('build lease renewal skipped', {failure, message: error instanceof Error ? error.message : null});
-			},
-		});
+		stopHeartbeat = runBuildStage('lease', () =>
+			startBuildLeaseHeartbeatWorker(workerEntry, {
+				databasePath: request.config.databasePath,
+				projectId: context.projectId,
+				ownerId: request.ownerId,
+				cancellationBuffer: request.cancellationBuffer,
+			}),
+		);
 		runBuildStage('persistence', () => {
 			candidate.prepareBuildStorage();
 		});
@@ -295,7 +296,7 @@ const performBuild = async (
 		return {ok: false, failure: buildFailureOf(error, 'unknown', projectContextOf(scans), scans.length === 1 ? (scans[0]?.adapterId ?? null) : null)};
 	} finally {
 		resources();
-		stopHeartbeat?.();
+		await stopHeartbeat?.();
 
 		if (leaseAcquired) {
 			try {
@@ -331,7 +332,7 @@ const initializeStorage = async (request: BuildWorkerInitializeRequestType, adap
 	parentPort?.postMessage(result);
 };
 
-export const runBuildWorker = async (data: BuildWorkerDataType): Promise<BuildWorkerMessageType> => {
+export const runBuildWorker = async (data: BuildWorkerDataType, workerEntry: string): Promise<BuildWorkerMessageType> => {
 	if (data.debug) {
 		enableDebug();
 	}
@@ -341,7 +342,7 @@ export const runBuildWorker = async (data: BuildWorkerDataType): Promise<BuildWo
 
 	try {
 		adapters = await loadAdaptersFromDescriptors(data.descriptors);
-		message = await performBuild(data, adapters);
+		message = await performBuild(data, adapters, {workerEntry});
 	} finally {
 		disposeAdapters(adapters);
 	}
@@ -354,9 +355,10 @@ export const runBuildWorker = async (data: BuildWorkerDataType): Promise<BuildWo
  * Runs one retained execution worker owning adapters and every write-side stage.
  *
  * @param data - Validated persistent worker payload.
+ * @param workerEntry - Entry point used to run lease renewal.
  * @returns Completion when the worker receives a shutdown request.
  */
-export const runBuildWorkerHost = async (data: BuildWorkerHostDataType): Promise<void> => {
+export const runBuildWorkerHost = async (data: BuildWorkerHostDataType, workerEntry: string): Promise<void> => {
 	if (data.debug) {
 		enableDebug();
 	}
@@ -388,14 +390,13 @@ export const runBuildWorkerHost = async (data: BuildWorkerHostDataType): Promise
 			adapters ??= await adaptersPromise;
 			postResult(
 				request.id,
-				await performBuild(
-					request,
-					adapters,
-					(progress) => {
+				await performBuild(request, adapters, {
+					workerEntry,
+					onProgress: (progress) => {
 						postProgress(request.id, progress);
 					},
-					request.databaseContext,
-				),
+					openContext: request.databaseContext,
+				}),
 			);
 		} catch (error) {
 			postResult(request.id, {ok: false, failure: buildFailureOf(error, 'worker')});

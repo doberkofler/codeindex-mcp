@@ -205,6 +205,8 @@ describe('index storage coordination and plans', () => {
 
 		expect(() => database.publish(generationId, undefined, undefined, 'owner-a')).toThrow(/taken over/u);
 		expect(database.getPublishedGeneration()).toBeNull();
+		database.releaseBuildLease('owner-a');
+		expect(database.getBuildLease()?.ownerId).toBe('owner-b');
 
 		database.publish(generationId, undefined, undefined, 'owner-b');
 		expect(database.getPublishedGeneration()?.id).toBe(generationId);

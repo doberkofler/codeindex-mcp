@@ -109,7 +109,7 @@ describe('build worker payload', () => {
 				debug: false,
 			};
 
-			const message = await runBuildWorker(payload);
+			const message = await runBuildWorker(payload, import.meta.filename);
 
 			expect(message).toMatchObject({
 				ok: false,

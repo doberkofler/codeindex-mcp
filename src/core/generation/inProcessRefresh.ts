@@ -7,12 +7,10 @@ import {BUILD_LEASE_TTL_MS, type IndexDatabase} from '../storage/database.ts';
 import {type AdapterScanPlanType, type AdapterTargetType} from './adapterBuild.ts';
 import {adapterTargetsForScope, planAdapterScans} from './adapterRefresh.ts';
 import {buildFailureOf, buildProjectContextOfScan, runBuildStage} from './buildFailure.ts';
-import {startBuildLeaseHeartbeat} from './buildLeaseHeartbeat.ts';
+import {BUILD_LEASE_RENEW_MS, startBuildLeaseHeartbeat} from './buildLeaseHeartbeat.ts';
 import {acquireOrObserveBuildLease, externalBuildReport} from './externalBuild.ts';
 import {recordFailedRefresh, recordRefreshOutcome} from './refreshTelemetry.ts';
 import {type BuildProgressType} from './buildProgress.ts';
-
-const LEASE_RENEW_MS = 3000;
 
 type InputType = Readonly<{
 	reason: 'startup' | 'change' | 'reconcile' | 'manual';
@@ -65,7 +63,7 @@ export const runInProcessRefresh = async (input: InputType): Promise<BuildReport
 		leaseAcquired = true;
 		stopHeartbeat = startBuildLeaseHeartbeat({
 			renew: () => input.database.renewBuildLease(input.ownerId, BUILD_LEASE_TTL_MS),
-			intervalMs: LEASE_RENEW_MS,
+			intervalMs: BUILD_LEASE_RENEW_MS,
 			onFailure: (failure, error): void => {
 				input.logger.debug('build lease renewal skipped', {failure, message: error instanceof Error ? error.message : null});
 			},

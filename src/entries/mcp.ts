@@ -1,5 +1,6 @@
 import {isMainThread, workerData} from 'node:worker_threads';
 import {Command, CommanderError} from 'commander';
+import {isBuildLeaseHeartbeatWorkerData, runBuildLeaseHeartbeatWorker} from '../core/generation/buildLeaseHeartbeatWorker.ts';
 import {isBuildWorkerData, isBuildWorkerHostData, runBuildWorker, runBuildWorkerHost} from '../core/generation/buildWorker.ts';
 import {PROGRAM_NAME, PROGRAM_VERSION} from '../core/version.ts';
 import {run as runMcp} from '../transports/mcp/runServer.ts';
@@ -74,10 +75,12 @@ if (isMainThread) {
 	if (applyArguments()) {
 		await runMcp({workerEntry: import.meta.filename});
 	}
+} else if (isBuildLeaseHeartbeatWorkerData(workerData)) {
+	await runBuildLeaseHeartbeatWorker(workerData);
 } else if (isBuildWorkerHostData(workerData)) {
-	await runBuildWorkerHost(workerData);
+	await runBuildWorkerHost(workerData, import.meta.filename);
 } else if (isBuildWorkerData(workerData)) {
-	await runBuildWorker(workerData);
+	await runBuildWorker(workerData, import.meta.filename);
 } else {
 	throw new Error('Unsupported code index worker payload');
 }
