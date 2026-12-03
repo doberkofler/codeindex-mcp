@@ -35,7 +35,7 @@ export type RefreshStartupRequestType = Readonly<{
 
 export type RefreshCoordinatorSnapshotType = Readonly<{
 	readonly state: RefreshStateType;
-	readonly checkedAt: string;
+	readonly checkedAt: string | null;
 	readonly dirtyFileCount: number | null;
 	readonly projectWideInvalidation: boolean;
 	readonly refreshAgain: boolean;

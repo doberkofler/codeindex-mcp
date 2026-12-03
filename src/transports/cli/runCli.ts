@@ -133,7 +133,7 @@ const extractorLineOf = (status: IndexStatusType): readonly string[] => {
 const formatStatus = (status: IndexStatusType): readonly string[] => [
 	`state: ${status.state}${status.building ? ' (building)' : ''}`,
 	`refresh: ${status.refresh}`,
-	`freshness: ${status.freshness.state} (${status.freshness.dirtyFileCount ?? 'project-wide'} dirty)`,
+	`freshness: ${status.freshness.state}${status.freshness.state === 'unknown' ? '' : ` (${status.freshness.dirtyFileCount ?? 'project-wide'} dirty)`}`,
 	`generation: ${status.generationId ?? 'none'}`,
 	`working copy: ${status.scope.workingCopyId ?? 'unavailable'}`,
 	`project: ${status.scope.projectName} (${status.scope.projectId})`,
@@ -146,7 +146,7 @@ const formatStatus = (status: IndexStatusType): readonly string[] => [
 	`dependency edges: ${status.counts.dependencyEdges}`,
 	`dependency bindings: ${status.counts.dependencyBindings}`,
 	`diagnostics: ${status.counts.diagnostics}`,
-	`stale files: ${status.freshness.staleFiles}`,
+	`stale files: ${status.freshness.staleFiles ?? 'unknown'}`,
 	`source changed: ${status.freshness.sourceChanged === null ? 'unknown' : String(status.freshness.sourceChanged)}`,
 	`build stages: ${status.build.stages === null ? 'none' : JSON.stringify(status.build.stages)}`,
 	`lease: ${status.lease === null ? 'none' : `${status.lease.ownerId} until ${status.lease.expiresAt}`}`,

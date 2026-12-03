@@ -103,7 +103,7 @@ const adapterStatusEntry = (input: AdapterStatusInputType): IndexStatusType['sco
 	const refresh = input.refreshAdapters.get(adapter.id);
 	const coverage = row?.coverage ?? 'absent';
 	const absenceReason = row === undefined ? missingCoverageReason(published) : row.absenceReason;
-	const freshness = refresh?.freshness ?? {state: 'unknown', checkedAt: new Date(0).toISOString(), dirtyFileCount: null};
+	const freshness = refresh?.freshness ?? {state: 'unknown', checkedAt: null, dirtyFileCount: null};
 
 	return {
 		id: adapter.id,
@@ -174,8 +174,8 @@ const freshnessOf = (refresh: RefreshCoordinatorSnapshotType): IndexStatusType['
 		state,
 		checkedAt: refresh.checkedAt,
 		dirtyFileCount: refresh.dirtyFileCount,
-		staleFiles: refresh.dirtyFileCount ?? 0,
-		sourceChanged: refresh.state === 'unknown' ? null : refresh.state !== 'current',
+		staleFiles: state === 'unknown' ? null : (refresh.dirtyFileCount ?? 0),
+		sourceChanged: state === 'unknown' ? null : state !== 'current',
 	};
 };
 

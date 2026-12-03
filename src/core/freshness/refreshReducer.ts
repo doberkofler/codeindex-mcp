@@ -22,7 +22,7 @@ export type AdapterRefreshStateType = Readonly<{
 	retryDeadline: number | null;
 	lastError: string | null;
 	reason: RefreshReasonType | null;
-	established: boolean;
+	checkedAt: number | null;
 }>;
 
 type PendingRequestType = Readonly<{
@@ -50,7 +50,6 @@ export type RefreshReducerStateType = Readonly<{
 	pendingRequests: readonly PendingRequestType[];
 	nextAttemptId: number;
 	closed: boolean;
-	checkedAt: number;
 	lastRefreshStartedAt: number | null;
 	lastRefreshCompletedAt: number | null;
 	lastReason: RefreshReasonType | null;
@@ -73,7 +72,7 @@ export type RefreshReducerActionType =
 	| Readonly<{type: 'published'; now: number; attemptId: number}>
 	| Readonly<{type: 'superseded'; now: number; attemptId: number; maximumBackoffMs: number}>
 	| Readonly<{type: 'failed'; now: number; attemptId: number; adapterId: string | null; error: string; maximumRetryMs: number}>
-	| Readonly<{type: 'close'; now: number}>;
+	| Readonly<{type: 'close'}>;
 
 const selectedAdapterIds = (state: RefreshReducerStateType, adapterIds: RefreshAdapterScopeType): readonly string[] => {
 	if (adapterIds === null || adapterIds.length === 0) {
@@ -152,7 +151,6 @@ const request = (state: RefreshReducerStateType, action: Extract<RefreshReducerA
 	if (action.requestId !== null && state.active !== null && attemptCovers(state.active, action.adapterIds, action.force)) {
 		return {
 			...state,
-			checkedAt: action.now,
 			active: {...state.active, requestIds: [...state.active.requestIds, action.requestId]},
 		};
 	}
@@ -173,7 +171,7 @@ const request = (state: RefreshReducerStateType, action: Extract<RefreshReducerA
 	const pendingRequests =
 		action.requestId === null ? state.pendingRequests : [...state.pendingRequests, {id: action.requestId, adapterIds: action.adapterIds, force: action.force}];
 
-	return {...state, adapters, pendingRequests, checkedAt: action.now};
+	return {...state, adapters, pendingRequests};
 };
 
 const requestIsCovered = (requestValue: PendingRequestType, selected: readonly string[], force: boolean, state: RefreshReducerStateType): boolean => {
@@ -305,7 +303,7 @@ const completePublished = (state: RefreshReducerStateType, attempt: ActiveRefres
 			retryDeadline: null,
 			lastError: null,
 			reason: stillDirty ? adapter.reason : null,
-			established: true,
+			checkedAt: now,
 		});
 	}
 
@@ -407,7 +405,7 @@ export const createRefreshReducerState = (
 				retryDeadline: null,
 				lastError: null,
 				reason: null,
-				established: initiallyCurrent,
+				checkedAt: initiallyCurrent ? now : null,
 			},
 		]),
 	),
@@ -415,7 +413,6 @@ export const createRefreshReducerState = (
 	pendingRequests: [],
 	nextAttemptId: 1,
 	closed: false,
-	checkedAt: now,
 	lastRefreshStartedAt: null,
 	lastRefreshCompletedAt: null,
 	lastReason: null,
@@ -449,7 +446,7 @@ export const reduceRefresh = (state: RefreshReducerStateType, action: RefreshRed
 				: state;
 		}
 		case 'close': {
-			return {...state, closed: true, pendingRequests: [], checkedAt: action.now};
+			return {...state, closed: true, pendingRequests: []};
 		}
 		default: {
 			return state;

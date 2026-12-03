@@ -139,7 +139,7 @@ const adapterStatusSchema = z.object({
 		.nullable(),
 	freshness: z.object({
 		state: z.enum(['current', 'updating', 'stale', 'unknown']),
-		checkedAt: z.string(),
+		checkedAt: z.string().nullable(),
 		dirtyFileCount: z.number().nullable(),
 	}),
 	compilerVersion: z.string(),
@@ -202,9 +202,9 @@ const indexStatusSchema = z.object({
 	}),
 	freshness: z.object({
 		state: z.enum(['current', 'updating', 'stale', 'unknown']),
-		checkedAt: z.string(),
+		checkedAt: z.string().nullable(),
 		dirtyFileCount: z.number().nullable(),
-		staleFiles: z.number(),
+		staleFiles: z.number().nullable(),
 		sourceChanged: z.boolean().nullable(),
 	}),
 	lease: buildLeaseSchema.nullable(),

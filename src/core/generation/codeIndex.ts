@@ -47,7 +47,6 @@ import {
 	type SymbolAtInputType,
 	type SymbolAtResultType,
 } from '../model.ts';
-import {startEventLoopSample} from '../resources/eventLoopSample.ts';
 import {recordCompilerDrift} from './compilerDriftTelemetry.ts';
 import {queryOutline} from '../query/outlineQuery.ts';
 import {verifyPublishedIndex} from './verifyIndex.ts';
@@ -111,7 +110,6 @@ export class CodeIndex {
 				id: target.adapter.id,
 				debounceMs: options.debounceMs ?? config.freshnessAdapterDebounceMs?.[target.adapter.id] ?? config.freshnessDebounceMs,
 			})),
-			initiallyCurrent: this.#published !== null,
 			...(options.clock === undefined ? {} : {clock: options.clock}),
 			...(options.reconcileIntervalMs === undefined ? {} : {reconcileIntervalMs: options.reconcileIntervalMs}),
 			failedAdapterId: (error): string | null => buildFailureOf(error).adapter,
@@ -199,7 +197,7 @@ export class CodeIndex {
 		debug('refresh start', {reason, force, adapters: adapterIds});
 		const startedAt = performance.now();
 		const startedAtEpoch = Date.now();
-		const responsiveness = startEventLoopSample();
+		let failureResources: Readonly<Record<string, number>> = {};
 		const buildWorker = this.#buildWorker;
 
 		if (buildWorker === null) {
@@ -216,6 +214,9 @@ export class CodeIndex {
 				signal,
 				changes,
 				onProgress: this.#activity.update,
+				onFailureResources: (resources) => {
+					failureResources = resources;
+				},
 			});
 
 			for (const drift of result.compilerDrifts) {
@@ -229,13 +230,13 @@ export class CodeIndex {
 
 			this.#watchController.update(result.watchPlans);
 			this.#published = this.#database.getPublishedGeneration();
-			const resources = {...result.resources, ...responsiveness.stop()};
+			failureResources = result.resources;
 			recordRefreshOutcome({
 				logger: this.#logger,
 				analytics: this.#analytics,
 				reason,
 				durationMs: result.report.durationMs,
-				resources,
+				resources: result.resources,
 				report: result.report,
 			});
 			debug('refresh complete', {
@@ -252,11 +253,9 @@ export class CodeIndex {
 				durationMs: Math.round(performance.now() - startedAt),
 				message: error instanceof Error ? error.message : String(error),
 				failure: buildFailureOf(error, 'worker'),
-				resources: responsiveness.stop(),
+				resources: failureResources,
 			});
 			throw error;
-		} finally {
-			responsiveness.stop();
 		}
 	}
 	async #performInProcessRefresh(

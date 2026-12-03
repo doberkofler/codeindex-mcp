@@ -3,6 +3,10 @@ import {Worker} from 'node:worker_threads';
 import {type ResolvedAdapterDescriptorType} from '../../adapters/loader.ts';
 import {type ConfigType} from '../config/config.ts';
 import {type RefreshChangesType} from '../freshness/refreshChanges.ts';
+import {startBuildWorkerProbe} from '../resources/buildWorkerProbe.ts';
+import {startEventLoopSample} from '../resources/eventLoopSample.ts';
+import {startProcessSample} from '../resources/processSample.ts';
+import {startProcessTreeSample} from '../resources/processTreeSample.ts';
 import {type DatabaseOpenContextType} from '../storage/database.ts';
 import {BuildFailureEnvelopeError, buildFailureFromWorkerPayload, buildFailureOf, type BuildFailureType} from './buildFailure.ts';
 import {buildWorkerRunResultFromMessage} from './buildWorkerClient.ts';
@@ -33,9 +37,29 @@ const stopWorker = async (worker: Worker): Promise<void> => {
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null;
 
+const postWorkerMessage = (worker: Worker, message: Readonly<Record<string, unknown>>): void => {
+	// oxlint-disable-next-line unicorn/require-post-message-target-origin -- Worker.postMessage has no targetOrigin.
+	worker.postMessage(message);
+};
+
+const startBuildAttemptSample = (sendProbe: () => void): Readonly<{acknowledgeProbe: () => void; stop: () => Promise<Readonly<Record<string, number>>>}> => {
+	const probe = startBuildWorkerProbe(sendProbe);
+	const responsiveness = startEventLoopSample();
+	const processSample = startProcessSample(false);
+	const treeSample = startProcessTreeSample();
+	return {
+		acknowledgeProbe: probe.acknowledge,
+		stop: async (): Promise<Readonly<Record<string, number>>> => {
+			const metrics = {...probe.stop(), ...responsiveness.stop(), ...processSample.stop()};
+			return {...metrics, ...(await treeSample.stop())};
+		},
+	};
+};
+
 type WaiterType = Readonly<{
 	resolve: (result: BuildWorkerRunResultType) => void;
 	reject: (error: Error) => void;
+	acknowledgeProbe: () => void;
 	onProgress?: ((progress: BuildProgressType) => void) | undefined;
 }>;
 
@@ -59,6 +83,7 @@ export type PersistentBuildWorkerInputType = Readonly<{
 	signal?: AbortSignal | undefined;
 	changes?: RefreshChangesType | undefined;
 	onProgress?: ((progress: BuildProgressType) => void) | undefined;
+	onFailureResources?: (resources: Readonly<Record<string, number>>) => void;
 }>;
 
 const unavailableFailure = (): BuildFailureType => buildFailureOf(new Error('Build worker unavailable'), 'worker');
@@ -148,34 +173,45 @@ export class PersistentBuildWorker {
 		}
 
 		const {promise: resultPromise, resolve, reject} = Promise.withResolvers<BuildWorkerRunResultType>();
+		const sample = startBuildAttemptSample(() => {
+			postWorkerMessage(worker, {kind: 'code-index-build-probe', id});
+		});
 		this.#waiters.set(id, {
 			resolve,
 			reject,
+			acknowledgeProbe: sample.acknowledgeProbe,
 			...(input.onProgress === undefined ? {} : {onProgress: input.onProgress}),
 		});
 		this.#cancellations.set(id, cancellationBuffer);
 
 		try {
-			const request = {
-				kind: 'code-index-build',
-				id,
-				config: input.config,
-				adapterIds: input.adapterIds,
-				force: input.force,
-				ownerId: input.ownerId,
-				cancellationBuffer,
-				changes: input.changes,
-				startedAtEpoch: input.startedAtEpoch,
-				debug: this.#options.debug,
-				databaseContext: this.#options.databaseContext,
-			};
-			// oxlint-disable-next-line unicorn/require-post-message-target-origin -- Worker.postMessage has no targetOrigin.
-			worker.postMessage(request);
-			const result = await resultPromise;
-			const cancellationToSettlementMs = cancellation.startedAt === null ? 0 : Math.round(performance.now() - cancellation.startedAt);
-			const peakTreeRss = result.resources['processTreeRssPeakBytes'] ?? 0;
+			let result: BuildWorkerRunResultType | undefined;
+			let resources: Readonly<Record<string, number>>;
+			try {
+				postWorkerMessage(worker, {
+					kind: 'code-index-build',
+					id,
+					config: input.config,
+					adapterIds: input.adapterIds,
+					force: input.force,
+					ownerId: input.ownerId,
+					cancellationBuffer,
+					changes: input.changes,
+					startedAtEpoch: input.startedAtEpoch,
+					debug: this.#options.debug,
+					databaseContext: this.#options.databaseContext,
+				});
+				result = await resultPromise;
+			} finally {
+				const cancellationToSettlementMs = cancellation.startedAt === null ? 0 : Math.round(performance.now() - cancellation.startedAt);
+				resources = {...(await sample.stop()), cancellationToSettlementMs};
+				if (result === undefined) {
+					input.onFailureResources?.(resources);
+				}
+			}
+			const peakRss = Math.max(resources['processTreeRssPeakBytes'] ?? 0, resources['rssPeakBytes'] ?? 0);
 
-			if (peakTreeRss > this.#options.maxProcessTreeRssBytes) {
+			if (this.#worker === worker && peakRss > this.#options.maxProcessTreeRssBytes) {
 				await this.#stop('memory');
 			}
 
@@ -183,7 +219,7 @@ export class PersistentBuildWorker {
 				...result,
 				resources: {
 					...result.resources,
-					cancellationToSettlementMs,
+					...resources,
 					workerMemoryRestarts: this.#memoryRestarts,
 					workerCrashRestarts: this.#crashRestarts,
 					workerIdleRestarts: this.#idleRestarts,
@@ -257,6 +293,11 @@ export class PersistentBuildWorker {
 
 		if (value['kind'] === 'code-index-build-progress') {
 			this.#onProgressMessage(id, value);
+			return;
+		}
+
+		if (value['kind'] === 'code-index-build-probe-ack') {
+			this.#waiters.get(id)?.acknowledgeProbe();
 			return;
 		}
 

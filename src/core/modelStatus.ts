@@ -93,7 +93,7 @@ export type IndexStatusType = Readonly<{
 	}>;
 	readonly freshness: QueryFreshnessType &
 		Readonly<{
-			readonly staleFiles: number;
+			readonly staleFiles: number | null;
 			readonly sourceChanged: boolean | null;
 		}>;
 	readonly lease: BuildLeaseType | null;

@@ -395,10 +395,12 @@ describe('CodeIndex freshness', () => {
 	it('reports freshness metadata on every query result', async () => {
 		fixture = await createFixtureIndex('simple-project');
 		const {index} = fixture;
+		expect(index.getFreshness()).toMatchObject({state: 'unknown', checkedAt: null});
+		await expect(index.ensureReady()).resolves.toMatchObject({outcome: 'reused'});
 		const found = index.findSymbols({query: 'formatUser', limit: 1});
 		const symbolId = found.items.map((item) => item.id).at(0) ?? 'missing';
 
-		expect(found.freshness).toMatchObject({state: 'current', dirtyFileCount: 0});
+		expect(found.freshness).toMatchObject({state: 'current', checkedAt: expect.any(String), dirtyFileCount: 0});
 		expect(index.getStatus().refresh).toBe('current');
 		expect(index.findReferences({symbolId, limit: 1}).freshness.state).toBe('current');
 		expect(index.getOutline({path: 'src/models.ts', limit: 1}).freshness.state).toBe('current');
@@ -448,8 +450,7 @@ describe('CodeIndex freshness', () => {
 		expect(status.ready).toBe(true);
 		expect(status.counts.files).toBe(4);
 		expect(status.counts.symbols).toBeGreaterThan(0);
-		expect(status.freshness.staleFiles).toBe(0);
-		expect(status.freshness.sourceChanged).toBe(false);
+		expect(status.freshness).toMatchObject({state: 'unknown', checkedAt: null, staleFiles: null, sourceChanged: null});
 		expect(status.exclusions.length).toBeGreaterThan(0);
 	});
 });

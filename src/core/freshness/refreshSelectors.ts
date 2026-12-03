@@ -30,7 +30,7 @@ const freshnessStateOf = (adapters: readonly AdapterRefreshStateType[]): QueryFr
 		return 'updating';
 	}
 
-	if (adapters.every((adapter) => adapter.established)) {
+	if (adapters.length > 0 && adapters.every((adapter) => adapter.checkedAt !== null)) {
 		return 'current';
 	}
 
@@ -66,11 +66,17 @@ export const dirtyFileCount = (state: RefreshReducerStateType, adapterIds: Refre
 	return paths.size;
 };
 
-export const freshnessFor = (state: RefreshReducerStateType, adapterIds: RefreshAdapterScopeType = null): QueryFreshnessType => ({
-	state: freshnessStateOf(selectedAdapters(state, adapterIds)),
-	checkedAt: new Date(state.checkedAt).toISOString(),
-	dirtyFileCount: dirtyFileCount(state, adapterIds),
-});
+export const freshnessFor = (state: RefreshReducerStateType, adapterIds: RefreshAdapterScopeType = null): QueryFreshnessType => {
+	const adapters = selectedAdapters(state, adapterIds);
+	const freshness = freshnessStateOf(adapters);
+	// A workspace-wide check is only as recent as its least recently checked adapter.
+	const oldestCheck = Math.min(...adapters.map((adapter) => adapter.checkedAt ?? Number.NEGATIVE_INFINITY));
+	return {
+		state: freshness,
+		checkedAt: Number.isFinite(oldestCheck) ? new Date(oldestCheck).toISOString() : null,
+		dirtyFileCount: freshness === 'unknown' ? null : dirtyFileCount(state, adapterIds),
+	};
+};
 
 export const refreshStateOf = (state: RefreshReducerStateType): RefreshStateType => {
 	if (state.closed) {

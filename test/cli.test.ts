@@ -1,3 +1,5 @@
+import {appendFileSync} from 'node:fs';
+import path from 'node:path';
 import {describe, expect, it} from 'vitest';
 import {runCli, type CliIoType} from '../src/transports/cli/runCli.ts';
 import {PROGRAM_VERSION} from '../src/core/version.ts';
@@ -22,6 +24,38 @@ const captureIo = (): CapturedIoType => {
 		stderr: () => stderr.join('\n'),
 	};
 };
+
+describe('CLI status freshness', () => {
+	it('reports a saved publication with edited sources as usable but unverified', async () => {
+		const {config, cleanup} = createFixtureConfig('simple-project');
+		const environment: NodeJS.ProcessEnv = {
+			CODE_INDEX_ROOT: config.rootDir,
+			CODE_INDEX_PROJECT_FILE: config.projectFilePath,
+			CODE_INDEX_DATABASE: config.databasePath,
+			CODE_INDEX_LOG_LEVEL: 'error',
+		};
+
+		try {
+			const update = captureIo();
+			await expect(runCli(['update', '--json'], environment, update.io)).resolves.toBe(0);
+			appendFileSync(path.join(config.rootDir, 'src/index.ts'), '\nexport const edited = true;\n');
+
+			const status = captureIo();
+			await expect(runCli(['status', '--json'], environment, status.io)).resolves.toBe(0);
+			expect(JSON.parse(status.stdout())).toMatchObject({
+				ready: true,
+				state: 'published',
+				revision: expect.any(Number),
+				freshness: {state: 'unknown', checkedAt: null, dirtyFileCount: null, staleFiles: null, sourceChanged: null},
+			});
+			const human = captureIo();
+			await expect(runCli(['status'], environment, human.io)).resolves.toBe(0);
+			expect(human.stdout()).toContain('freshness: unknown\n');
+		} finally {
+			cleanup();
+		}
+	});
+});
 
 describe('operational CLI', () => {
 	it('builds, reuses, force-rebuilds, reports status, and verifies', async () => {
@@ -56,7 +90,7 @@ describe('operational CLI', () => {
 				ready: true,
 				state: 'published',
 				counts: {files: 4},
-				freshness: {staleFiles: 0, sourceChanged: false},
+				freshness: {state: 'unknown', staleFiles: null, sourceChanged: null},
 			});
 
 			const human = captureIo();

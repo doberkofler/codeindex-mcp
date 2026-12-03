@@ -388,8 +388,19 @@ codeindex-cli clean      # list the current database; add --yes to remove it
 
 Index-backed operational commands accept `--config`, `--root`, `--extractor`,
 `--project-file`, `--database`, `--json`, and `--debug` where applicable.
+`status` reads the saved publication without checking the working tree. A usable
+revision reports `ready: true` and `freshness.state: "unknown"` in JSON.
+`update` checks sources and publishes changes when needed.
 `clean` resolves its target from the environment; set `CODE_INDEX_CONFIG` when
 cleaning a non-default project.
+
+Local build analytics report `mainScheduledProbe*` for the MCP event loop and
+`buildWorkerProbe*` for host-to-worker round trips. An unanswered worker probe's
+age is a lower bound on its round trip. `rss*Bytes` samples the Node process
+(including its threads); `processTreeRss*Bytes` also includes descendants such
+as compiler processes. Tree snapshots are attempted every 250 ms during a build.
+The sampled peak can miss spikes between snapshots; a zero sample count means
+tree measurements were unavailable.
 
 Benchmark, soak, TypeScript differential, publication measurement, Oracle
 qualification, evidence preflight, and replay commands are maintainer surfaces.

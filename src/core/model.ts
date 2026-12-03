@@ -22,7 +22,7 @@ type QueryFreshnessStateType = 'current' | 'updating' | 'stale' | 'unknown';
 
 export type QueryFreshnessType = Readonly<{
 	readonly state: QueryFreshnessStateType;
-	readonly checkedAt: string;
+	readonly checkedAt: string | null;
 	readonly dirtyFileCount: number | null;
 }>;
 

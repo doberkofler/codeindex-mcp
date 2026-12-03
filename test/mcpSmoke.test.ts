@@ -105,7 +105,7 @@ describe('MCP vertical smoke', () => {
 
 		expect(envelopeOf(status)).toMatchObject({ok: true, data: {ready: true, counts: {files: 1}}});
 		expect(textOf(outline)).toContain('largeValue');
-		expect(symbolsEnvelope).toMatchObject({ok: true, data: {freshness: {state: 'current'}}});
+		expect(symbolsEnvelope).toMatchObject({ok: true, data: {freshness: {state: 'unknown', checkedAt: null}}});
 		expect(envelopeOf(references)).toMatchObject({ok: true, data: {selector: 'symbolId'}});
 		expect(envelopeOf(dependencies)).toMatchObject({ok: true, data: {queryMeaning: 'direct_usage'}});
 		expect(envelopeOf(position)).toMatchObject({ok: true, data: {path: 'src/large.ts', line: 1}});

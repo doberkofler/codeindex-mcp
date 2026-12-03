@@ -114,13 +114,13 @@ describe('index status', () => {
 			['building', 'updating', true],
 			['failed', 'stale', true],
 			['unknown', 'unknown', null],
-			['stopping', 'unknown', true],
+			['stopping', 'unknown', null],
 		];
 
 		for (const [state, freshness, sourceChanged] of expected) {
 			const status = statusOf({refresh: refresh({state, dirtyFileCount: state === 'dirty' ? 3 : null})});
 
-			expect(status.freshness).toMatchObject({state: freshness, sourceChanged, staleFiles: state === 'dirty' ? 3 : 0});
+			expect(status.freshness).toMatchObject({state: freshness, sourceChanged, staleFiles: freshness === 'unknown' ? null : state === 'dirty' ? 3 : 0});
 		}
 	});
 

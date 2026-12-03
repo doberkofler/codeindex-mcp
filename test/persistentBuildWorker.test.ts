@@ -7,6 +7,7 @@ import {PersistentBuildWorker} from '../src/core/generation/persistentBuildWorke
 import {createFixtureConfig} from './helpers/fixture.ts';
 
 const workerScript = `
+import {spawnSync} from 'node:child_process';
 import {parentPort} from 'node:worker_threads';
 let count = 0;
 parentPort.on('message', (message) => {
@@ -22,6 +23,7 @@ parentPort.on('message', (message) => {
 		if ('scans' in message) {
 			throw new Error('Main process sent materialized scans');
 		}
+		// compiler invocation
 		count += 1;
 		parentPort.postMessage({
 			kind: 'code-index-build-result',
@@ -45,7 +47,7 @@ parentPort.on('message', (message) => {
 				},
 				watchPlans: [],
 				compilerDrifts: [],
-				resources: {processTreeRssPeakBytes: 2},
+				resources: {databaseBytes: 2},
 			},
 		});
 	}
@@ -54,7 +56,7 @@ parentPort.on('message', (message) => {
 
 const withWorker = async (
 	options: Readonly<{idleMs?: number; maxProcessTreeRssBytes?: number; script?: string}>,
-	action: (worker: PersistentBuildWorker, run: () => Promise<number>, initialize: () => Promise<void>) => Promise<void>,
+	action: (worker: PersistentBuildWorker, run: () => ReturnType<PersistentBuildWorker['run']>, initialize: () => Promise<void>) => Promise<void>,
 ): Promise<void> => {
 	const directory = mkdtempSync(path.join(tmpdir(), 'code-index-persistent-'));
 	const workerEntry = path.join(directory, 'worker.mjs');
@@ -69,10 +71,7 @@ const withWorker = async (
 			idleMs: options.idleMs ?? 0,
 			maxProcessTreeRssBytes: options.maxProcessTreeRssBytes ?? 1024 * 1024 * 1024,
 		});
-		const run = async (): Promise<number> => {
-			const result = await worker.run({config, adapterIds: null, force: false, ownerId: 'owner', startedAtEpoch: Date.now()});
-			return result.report.revision;
-		};
+		const run = worker.run.bind(worker, {config, adapterIds: null, force: false, ownerId: 'owner', startedAtEpoch: Date.now()});
 
 		try {
 			await action(worker, run, worker.initialize.bind(worker, config, {}));
@@ -84,6 +83,27 @@ const withWorker = async (
 		rmSync(directory, {recursive: true, force: true});
 	}
 };
+
+describe('build resource sampling', () => {
+	it.skipIf(process.platform === 'win32')('samples compiler descendants while the build worker is blocked', async () => {
+		const compiler = `const memory = Buffer.alloc(64 * 1024 * 1024, 1); setTimeout(() => { process.exitCode = memory[0] - 1; }, 900);`;
+		const launcher = `const {spawnSync} = require('node:child_process'); process.exitCode = spawnSync(process.execPath, ['-e', ${JSON.stringify(compiler)}]).status ?? 1;`;
+		const script = workerScript.replace(
+			'// compiler invocation',
+			`const compiler = spawnSync(process.execPath, ['-e', ${JSON.stringify(launcher)}]); if (compiler.status !== 0) throw new Error('compiler failed');`,
+		);
+		await withWorker({script}, async (_worker, run, initialize) => {
+			await initialize();
+			const {resources} = await run();
+			expect(resources['buildWorkerProbePendingMs']).toBeGreaterThan(500);
+			expect(resources['mainScheduledProbeCount']).toBeGreaterThan(10);
+			expect(resources['processTreeRssSampleCount']).toBeGreaterThanOrEqual(2);
+			expect(resources['processTreeDescendantsPeak']).toBeGreaterThanOrEqual(2);
+			expect(resources['processTreeDescendantsPeak']).toBeGreaterThan(resources['processTreeDescendantsEnd'] ?? Infinity);
+			expect(resources['processTreeRssPeakBytes']).toBeGreaterThan((resources['rssPeakBytes'] ?? Infinity) + 32 * 1024 * 1024);
+		});
+	});
+});
 
 const failureOf = async (promise: Promise<unknown>): Promise<unknown> => {
 	try {
@@ -102,23 +122,23 @@ describe('persistent build worker', () => {
 
 	it('reuses one worker thread across build attempts', async () => {
 		await withWorker({}, async (_worker, run) => {
-			await expect(run()).resolves.toBe(1);
-			await expect(run()).resolves.toBe(2);
+			await expect(run()).resolves.toMatchObject({report: {revision: 1}});
+			await expect(run()).resolves.toMatchObject({report: {revision: 2}});
 		});
 	});
 
 	it('stops an idle worker and starts a fresh one for the next attempt', async () => {
 		await withWorker({idleMs: 20}, async (_worker, run) => {
-			await expect(run()).resolves.toBe(1);
+			await expect(run()).resolves.toMatchObject({report: {revision: 1}});
 			await delay(100);
-			await expect(run()).resolves.toBe(1);
+			await expect(run()).resolves.toMatchObject({report: {revision: 1}});
 		});
 	});
 
 	it('restarts the worker when the process-tree memory ceiling is exceeded', async () => {
 		await withWorker({maxProcessTreeRssBytes: 1}, async (_worker, run) => {
-			await expect(run()).resolves.toBe(1);
-			await expect(run()).resolves.toBe(1);
+			await expect(run()).resolves.toMatchObject({report: {revision: 1}});
+			await expect(run()).resolves.toMatchObject({report: {revision: 1}});
 		});
 	});
 

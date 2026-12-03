@@ -38,7 +38,7 @@ export const runInProcessRefresh = async (input: InputType): Promise<BuildReport
 	const startedAt = performance.now();
 	const startedAtEpoch = Date.now();
 	const targets = adapterTargetsForScope(input.targets, input.adapterIds);
-	const sample = startProcessSample();
+	const sample = startProcessSample(true);
 	const resources = (): Readonly<Record<string, number>> => ({...sample.stop(), databaseBytes: input.database.databaseSizeBytes()});
 	let plans: readonly AdapterScanPlanType[] = [];
 	let leaseAcquired = false;

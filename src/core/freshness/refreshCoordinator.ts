@@ -172,10 +172,11 @@ export class RefreshCoordinator {
 	}
 
 	public getSnapshot(): RefreshCoordinatorSnapshotType {
+		const freshness = this.getFreshness();
 		return {
 			state: refreshStateOf(this.#state),
-			checkedAt: new Date(this.#state.checkedAt).toISOString(),
-			dirtyFileCount: dirtyFileCount(this.#state),
+			checkedAt: freshness.checkedAt,
+			dirtyFileCount: freshness.dirtyFileCount,
 			projectWideInvalidation: projectWideInvalidation(this.#state),
 			refreshAgain: refreshAgain(this.#state),
 			lastRefreshStartedAt: this.#state.lastRefreshStartedAt === null ? null : new Date(this.#state.lastRefreshStartedAt).toISOString(),
@@ -204,7 +205,7 @@ export class RefreshCoordinator {
 			return;
 		}
 
-		this.#state = reduceRefresh(this.#state, {type: 'close', now: this.#clock.now()});
+		this.#state = reduceRefresh(this.#state, {type: 'close'});
 		this.#timers.clearAll();
 		this.#abort?.abort();
 		const error = new Error('Refresh coordinator closed');

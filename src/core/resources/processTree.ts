@@ -43,7 +43,7 @@ const rowsOf = (output: string): readonly ProcessRowType[] => {
 	return rows;
 };
 
-const snapshotOf = (rows: readonly ProcessRowType[], rootPid: number): ProcessTreeSnapshotType => {
+const snapshotOf = (rows: readonly ProcessRowType[], rootPid: number): ProcessTreeSnapshotType | null => {
 	const children = new Map<number, ProcessRowType[]>();
 	const byPid = new Map<number, ProcessRowType>();
 
@@ -73,10 +73,7 @@ const snapshotOf = (rows: readonly ProcessRowType[], rootPid: number): ProcessTr
 		}
 	}
 
-	return {
-		rssBytes: rssBytes === 0 ? process.memoryUsage().rss : rssBytes,
-		descendantCount: Math.max(0, visited.size - 1),
-	};
+	return byPid.has(rootPid) ? {rssBytes, descendantCount: visited.size - 1} : null;
 };
 
 const readRows = async (): Promise<readonly ProcessRowType[]> => {
@@ -89,13 +86,20 @@ const readRows = async (): Promise<readonly ProcessRowType[]> => {
 			stdio: ['ignore', 'pipe', 'ignore'],
 			signal: AbortSignal.timeout(PS_TIMEOUT_MS),
 		});
-		const output = text(child.stdout);
-		await once(child, 'close');
-		return rowsOf(await output);
+		const [output] = await Promise.all([text(child.stdout), once(child, 'close')]);
+		return child.exitCode === 0 ? rowsOf(output).filter((row) => row.pid !== child.pid) : [];
 	} catch {
 		return [];
 	}
 };
+
+/**
+ * Reads a fresh point-in-time RSS sample without blocking the caller.
+ *
+ * @param rootPid - Root process; defaults to the current process.
+ * @returns Resident bytes and descendant count, or null if unavailable.
+ */
+export const readProcessTreeSnapshot = async (rootPid: number = process.pid): Promise<ProcessTreeSnapshotType | null> => snapshotOf(await readRows(), rootPid);
 
 const refresh = async (rootPid: number, entry: CacheEntryType): Promise<void> => {
 	if (entry.pending) {
@@ -104,8 +108,7 @@ const refresh = async (rootPid: number, entry: CacheEntryType): Promise<void> =>
 
 	entry.pending = true;
 	try {
-		const rows = await readRows();
-		entry.snapshot = rows.length === 0 ? {rssBytes: process.memoryUsage().rss, descendantCount: 0} : snapshotOf(rows, rootPid);
+		entry.snapshot = (await readProcessTreeSnapshot(rootPid)) ?? {rssBytes: process.memoryUsage().rss, descendantCount: 0};
 		entry.sampledAt = performance.now();
 	} finally {
 		entry.pending = false;

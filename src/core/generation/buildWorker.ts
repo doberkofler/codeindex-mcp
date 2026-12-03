@@ -6,7 +6,6 @@ import {RefreshChangesSchema, type RefreshChangesType} from '../freshness/refres
 import {debugFor, enableDebug} from '../logging/debug.ts';
 import {createLogger} from '../logging/logger.ts';
 import {type BuildReportType} from '../model.ts';
-import {startProcessSample} from '../resources/processSample.ts';
 import {BUILD_LEASE_TTL_MS, IndexDatabase, type DatabaseOpenContextType} from '../storage/database.ts';
 import {startBuildLeaseHeartbeatWorker} from './buildLeaseHeartbeatWorker.ts';
 import {adapterTargets, type AdapterScanPlanType, type AdapterTargetType} from './adapterBuild.ts';
@@ -220,18 +219,12 @@ const performBuild = async (
 	}>,
 ): Promise<BuildWorkerMessageType> => {
 	const {workerEntry, onProgress, openContext} = runtime;
-	const sample = startProcessSample();
 	const executionContext = executionContextOf(request.cancellationBuffer);
 	let database: IndexDatabase | undefined;
 	let stopHeartbeat: (() => Promise<void>) | undefined;
 	let leaseAcquired = false;
 	let scans: readonly AdapterScanPlanType[] = [];
 	let watchPlanUpdates: readonly AdapterWatchPlanType[] = [];
-	let sampledResources: Readonly<Record<string, number>> | null = null;
-	const resources = (): Readonly<Record<string, number>> => {
-		sampledResources ??= {...sample.stop(), databaseBytes: database?.databaseSizeBytes() ?? 0};
-		return sampledResources;
-	};
 
 	try {
 		debug('opening database');
@@ -253,7 +246,10 @@ const performBuild = async (
 		const externalReport = externalBuildReport(leaseOutcome, database, startedAtEpoch);
 
 		if (externalReport !== null) {
-			return {ok: true, result: {report: externalReport, watchPlans: database.getWatchPlans(), compilerDrifts: [], resources: resources()}};
+			return {
+				ok: true,
+				result: {report: externalReport, watchPlans: database.getWatchPlans(), compilerDrifts: [], resources: {databaseBytes: database.databaseSizeBytes()}},
+			};
 		}
 
 		leaseAcquired = true;
@@ -294,14 +290,13 @@ const performBuild = async (
 				report,
 				watchPlans,
 				compilerDrifts: compilerDriftsOf(scans),
-				resources: resources(),
+				resources: {databaseBytes: database.databaseSizeBytes()},
 			},
 		};
 	} catch (error) {
 		debug('build failed', {message: error instanceof Error ? error.message : String(error)});
 		return {ok: false, failure: buildFailureOf(error, 'unknown', projectContextOf(scans), scans.length === 1 ? (scans[0]?.adapterId ?? null) : null)};
 	} finally {
-		resources();
 		await stopHeartbeat?.();
 
 		if (leaseAcquired) {
@@ -450,6 +445,11 @@ export const runBuildWorkerHost = async (data: BuildWorkerHostDataType, workerEn
 
 		if (isBuildWorkerRequest(value)) {
 			void handle(value);
+			return;
+		}
+
+		if (isRecord(value) && value['kind'] === 'code-index-build-probe' && typeof value['id'] === 'number') {
+			parentPort?.postMessage({kind: 'code-index-build-probe-ack', id: value['id']});
 			return;
 		}
 
