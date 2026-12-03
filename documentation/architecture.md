@@ -612,13 +612,19 @@ descriptive here; the externally retained frozen threshold contract owns their
 release verdict.
 
 `mcp install` and `mcp uninstall` manage one project-local OpenCode entry named
-`codeindex`, independent of the configured adapter set. The entry preserves
-unrelated JSONC content. It records the absolute project root as `cwd`, because
-OpenCode discovers a project configuration from ancestor directories but starts
-the server in the session workspace; without the absolute `cwd`, a session below
-the repository root would resolve the relative bundle and configuration paths
-against the nested directory. Releases before multi-adapter support registered one key
-per adapter (`codeindex-<extractor.id>`); install refuses to write while those
+`codeindex`, independent of the configured adapter set. The installer updates
+the command and absolute project-root `cwd` and preserves other settings in
+existing local entries. The fixed `cwd` allows ancestor and nested locations to
+resolve the same bundle and configuration paths. The installer defaults `pool`
+to `true`, allowing matching locations in one OpenCode service to share a
+CodeIndex process when they negotiate MCP `2026-07-28`. Separate connections can
+still share the published database and coordinate through the build lease.
+`--mcp-path` can keep the command pointing to a stable `node_modules` path
+across upgrades. Install and uninstall leave unrelated JSONC and `$schema`
+untouched.
+
+Releases before multi-adapter support registered one key per adapter
+(`codeindex-<extractor.id>`); install refuses to write while those
 legacy keys exist. Migration removes a legacy entry only when its registered
 command and arguments equal the command this invocation would write, so an entry
 CodeIndex cannot prove it created must be resolved manually. Uninstall removes

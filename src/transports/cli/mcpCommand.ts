@@ -55,10 +55,14 @@ Options:
   --help                     Print this message.
 
 --config selects the OpenCode configuration file to edit. To make the installed
-server use a CodeIndex configuration file, pass --codeindex-config. The entry
-records an absolute cwd for the project root, so sessions started in a nested
-directory still resolve the relative bundle and configuration paths. Reinstalling
-preserves an explicit codemode setting on the canonical entry. Legacy proof
+server use a CodeIndex configuration file, pass --codeindex-config. With pnpm,
+pass a stable node_modules bundle path using --mcp-path to avoid binding the
+registration to a package version in .pnpm.
+
+The entry records an absolute project-root cwd and defaults pool to true, so
+eligible OpenCode locations can share one connection. Pooling requires MCP
+2026-07-28. Set pool to false to opt out. Reinstalling preserves existing local
+server settings, including an explicit pool or codemode value. Legacy proof
 compares the registered command with the one this invocation would write.
 `;
 
@@ -180,15 +184,23 @@ const serverCommandOf = (root: string, mcpPath: string, codeIndexConfig: string 
 // nested directory when a monorepo session starts below the repository root.
 // An absolute cwd keeps the relative bundle and configuration paths independent
 // of the workspace that discovered the configuration file.
-const serverEntryOf = (command: readonly string[], directory: string, previous: unknown): Readonly<Record<string, unknown>> => {
-	const codeMode = isObject(previous) ? previous['codemode'] : undefined;
+const configureServer = (text: string, command: readonly string[], directory: string, previous: unknown): string => {
+	const entryPath = ['mcp', 'servers', SERVER_NAME];
+	const existing = isObject(previous) ? previous : {};
+	const {pool} = existing;
+	const installation = {command: [...command], cwd: directory, pool: typeof pool === 'boolean' ? pool : true};
 
-	return {
+	if (existing['type'] === 'local') {
+		// Editing individual fields preserves settings and comments inside the entry.
+		return Object.entries(installation).reduce((current, [key, value]) => applyPath(current, [...entryPath, key], value), text);
+	}
+
+	const codeMode = existing['codemode'];
+	return applyPath(text, entryPath, {
 		type: 'local',
-		command: [...command],
-		cwd: directory,
+		...installation,
 		...(typeof codeMode === 'boolean' ? {codemode: codeMode} : {}),
-	};
+	});
 };
 
 // A legacy entry is provable only when its registered command equals the one
@@ -239,7 +251,7 @@ const install = (configPath: string, command: readonly string[], directory: stri
 		next = applyPath(next, ['mcp', 'servers', serverName], REMOVE);
 	}
 
-	next = applyPath(next, ['mcp', 'servers', SERVER_NAME], serverEntryOf(command, directory, serverAt(config, SERVER_NAME)));
+	next = configureServer(next, command, directory, serverAt(config, SERVER_NAME));
 	parseJsonc(next, configPath);
 	return {text: next, migrated: legacy};
 };

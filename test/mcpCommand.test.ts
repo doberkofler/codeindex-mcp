@@ -104,7 +104,7 @@ describe('mcp command', () => {
 		return value;
 	};
 
-	it('creates a project-local config with the canonical server name', () => {
+	it('creates a pooled project-local config with the canonical server name', () => {
 		const {root, mcpPath} = fixture();
 		const captured = createIo();
 
@@ -117,22 +117,27 @@ describe('mcp command', () => {
 
 		expect(config.$schema).toBeUndefined();
 		expect(serverOf(config)).toStrictEqual({
-			codeindex: {type: 'local', command: ['node', 'tools/code_index/dist/mcp.mjs'], cwd: root},
+			codeindex: {type: 'local', command: ['node', 'tools/code_index/dist/mcp.mjs'], cwd: root, pool: true},
 		});
 		expect(captured.stdout.join('\n')).toContain('Installed codeindex MCP server');
 	});
 
-	it.each([false, true])('preserves codemode: %s, comments, and unrelated configuration on reinstall', (codemode) => {
+	it.each([
+		{settings: {codemode: false}, expectedPool: true},
+		{settings: {codemode: true, pool: true}, expectedPool: true},
+		{settings: {codemode: false, pool: false}, expectedPool: false},
+	])('preserves local settings and comments on reinstall with $settings', ({settings, expectedPool}) => {
 		const {root, mcpPath} = fixture();
 		const configPath = path.join(root, 'opencode.jsonc');
-		mkdirSync(path.dirname(configPath), {recursive: true});
-		const codeindex = {type: 'local', command: ['node', 'old.mjs'], cwd: '/old/workspace', codemode};
+		const localOptions = {protocol: 'legacy', timeout: {startup: 45_000}, environment: {CODE_INDEX_ANALYTICS: 'false'}, disabled: true};
+		const codeindex = {type: 'local', command: ['node', 'old.mjs'], cwd: '/old/workspace', ...localOptions, ...settings};
+		const entryWithComment = JSON.stringify(codeindex).replace('"protocol"', '/* Keep this protocol comment. */ "protocol"');
 		writeFileSync(
 			configPath,
 			`{
 	// Keep this comment.
 	"model": "provider/model",
-	"mcp": {"servers": {"codeindex": ${JSON.stringify(codeindex)}, "other": {"type": "local", "command": ["other"]}}},
+	"mcp": {"servers": {"codeindex": ${entryWithComment}, "other": {"type": "local", "command": ["other"]}}},
 }
 `,
 		);
@@ -143,10 +148,11 @@ describe('mcp command', () => {
 		const config = parseConfig(text);
 
 		expect(text).toContain('// Keep this comment.');
+		expect(text).toContain('/* Keep this protocol comment. */');
 		expect(config.model).toBe('provider/model');
 		expect(serverOf(config)).toStrictEqual({
 			other: {type: 'local', command: ['other']},
-			codeindex: {type: 'local', command: ['node', 'tools/code_index/dist/mcp.mjs'], cwd: root, codemode},
+			codeindex: {...codeindex, command: ['node', 'tools/code_index/dist/mcp.mjs'], cwd: root, pool: expectedPool},
 		});
 	});
 
@@ -187,23 +193,13 @@ describe('mcp command', () => {
 		const config = parseConfig(readFileSync(configPath, 'utf8'));
 		const servers = serverOf(config);
 		const entry = z
-			.object({type: z.literal('local'), command: z.array(z.string()).min(1), cwd: z.string()})
+			.object({type: z.literal('local'), command: z.array(z.string()).min(1), cwd: z.string(), pool: z.boolean()})
 			.parse(isObject(servers) ? servers['codeindex'] : undefined);
-		expect(entry).toStrictEqual({type: 'local', command: ['node', 'tools/code_index/dist/mcp.mjs'], cwd: root});
+		expect(entry).toStrictEqual({type: 'local', command: ['node', 'tools/code_index/dist/mcp.mjs'], cwd: root, pool: true});
 		const started = spawnSync(process.execPath, entry.command.slice(1), {cwd: entry.cwd, encoding: 'utf8'});
 
 		expect(started.status).toBe(0);
 		expect(started.stdout).toBe(realpathSync(root));
-	});
-
-	it('fails before writing when the MCP bundle is missing', () => {
-		const {root} = fixture();
-		const captured = createIo();
-		const missing = path.join(root, 'tools', 'code_index', 'dist', 'missing.mjs');
-
-		expect(runMcpCommand(['install', '--root', root], captured.io, {mcpPath: missing})).toBe(1);
-		expect(captured.stderr.join('\n')).toContain('pnpm build');
-		expect(existsSync(path.join(root, '.opencode', 'opencode.jsonc'))).toBe(false);
 	});
 });
 
@@ -222,18 +218,6 @@ describe('mcp command schema hint', () => {
 		return value;
 	};
 
-	it('does not add a schema hint', () => {
-		const {root, mcpPath, configPath} = fixture();
-
-		expect(runMcpCommand(['install', '--root', root], createIo().io, {mcpPath})).toBe(0);
-
-		const config = parseConfig(readFileSync(configPath, 'utf8'));
-		expect(config.$schema).toBeUndefined();
-		expect(serverOf(config)).toStrictEqual({
-			codeindex: {type: 'local', command: ['node', 'tools/code_index/dist/mcp.mjs'], cwd: root},
-		});
-	});
-
 	it('preserves a schema hint the user chose', () => {
 		const {root, mcpPath, configPath} = fixture();
 		mkdirSync(path.dirname(configPath), {recursive: true});
@@ -248,7 +232,7 @@ describe('mcp command schema hint', () => {
 	});
 });
 
-describe('mcp command with a CodeIndex configuration', () => {
+describe('mcp command path handling', () => {
 	let directory: string | undefined;
 
 	afterEach(() => {
@@ -277,6 +261,7 @@ describe('mcp command with a CodeIndex configuration', () => {
 				type: 'local',
 				command: ['node', 'tools/code_index/dist/mcp.mjs', '--config', 'tools/code_index/codeindex.config.json'],
 				cwd: root,
+				pool: true,
 			},
 		});
 	});
@@ -294,6 +279,7 @@ describe('mcp command with a CodeIndex configuration', () => {
 				type: 'local',
 				command: ['node', 'tools/code_index/dist/mcp.mjs', '--config', 'tools/code_index/codeindex.config.json'],
 				cwd: root,
+				pool: true,
 			},
 		});
 		expect(captured.stdout.join('\n')).toContain('Installed codeindex MCP server');
@@ -319,8 +305,19 @@ describe('mcp command with a CodeIndex configuration', () => {
 				type: 'local',
 				command: ['node', 'vendor/mcp.mjs', '--config', 'tools/code_index/codeindex.config.json'],
 				cwd: root,
+				pool: true,
 			},
 		});
+	});
+
+	it('fails before writing when the MCP bundle is missing', () => {
+		const {root} = fixture();
+		const captured = createIo();
+		const missing = path.join(root, 'tools', 'code_index', 'dist', 'missing.mjs');
+
+		expect(runMcpCommand(['install', '--root', root], captured.io, {mcpPath: missing})).toBe(1);
+		expect(captured.stderr.join('\n')).toContain('pnpm build');
+		expect(existsSync(path.join(root, '.opencode', 'opencode.jsonc'))).toBe(false);
 	});
 
 	it('rejects a missing or outside CodeIndex configuration', () => {
@@ -391,6 +388,7 @@ describe('mcp command legacy registration', () => {
 				type: 'local',
 				command: ['node', 'tools/code_index/dist/mcp.mjs', '--config', 'tools/code_index/codeindex.config.json'],
 				cwd: root,
+				pool: true,
 			},
 		});
 	});

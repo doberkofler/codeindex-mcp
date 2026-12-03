@@ -37,7 +37,7 @@ database, build lease, and published generation, and each read tool accepts an
 Install an immutable release in the consuming project:
 
 ```bash
-VERSION=0.12.0
+VERSION=0.23.0
 BASE="https://github.com/doberkofler/codeindex-mcp/releases/download/v${VERSION}"
 
 pnpm add \
@@ -53,7 +53,7 @@ tarball, so pin the same artifact in the consumer's `pnpm-workspace.yaml`:
 
 ```yaml
 overrides:
-  "@codeindex/adapter-sdk": "https://github.com/doberkofler/codeindex-mcp/releases/download/v0.12.0/codeindex-adapter-sdk-0.1.0.tgz"
+  "@codeindex/adapter-sdk": "https://github.com/doberkofler/codeindex-mcp/releases/download/v0.23.0/codeindex-adapter-sdk-0.1.0.tgz"
 ```
 
 npm resolves the nested range against the directly installed copy and needs no
@@ -208,18 +208,44 @@ codeindex-cli mcp install \
   --codeindex-config codeindex.config.json
 ```
 
+With pnpm, use `--mcp-path` to register a stable path under `node_modules`
+instead of the version-specific `.pnpm` path:
+
+```bash
+codeindex-cli mcp install \
+  --root . \
+  --mcp-path node_modules/codeindex-mcp/dist/mcp.mjs \
+  --codeindex-config codeindex.config.json
+```
+
+Both paths are relative to `--root`; adjust them if the package or configuration
+lives under a subdirectory.
+
 This writes exactly one `mcp.servers.codeindex` entry to the existing project
 OpenCode configuration, or creates `.opencode/opencode.jsonc`. The key does not
 change with the configured adapters. The entry records the absolute project root
 as its `cwd`, so OpenCode resolves the relative bundle and CodeIndex configuration
 paths from the repository root even when a session starts in a nested directory of
-a monorepo. Re-run `mcp install` after moving the checkout, because that `cwd` is
-an absolute path. Reconnect the MCP server after installation or an upgrade.
+a monorepo. Re-run `mcp install` with the same path arguments after moving the
+checkout, because that `cwd` is an absolute path.
+
+The installer defaults `pool` to `true`. With [OpenCode connection pooling][opencode-pool]
+and MCP protocol `2026-07-28`, locations in the same OpenCode service with
+matching connection settings share one CodeIndex process and watcher. A legacy
+protocol connection still runs one process per location. Set `"pool": false`
+under `mcp.servers.codeindex` to opt out. To enable the default on an existing
+registration, rerun the same install command with the updated CLI. If your
+CLI's `mcp install --help` does not mention pooling, add `"pool": true` after
+installation; older installers remove the setting on reinstall.
 
 OpenCode uses Code Mode by default. Set `"codemode": false` under
 `mcp.servers.codeindex` to expose the `codeindex_*` tools directly. Remove the
-setting to return to OpenCode's default. Reinstalling preserves either explicit
-boolean value on the existing `codeindex` entry.
+setting to return to OpenCode's default. Reinstalling preserves local settings
+such as `codemode`, `pool`, `protocol`, `environment`, and `timeout`. An explicit
+`"protocol": "legacy"` disables pooling even when `pool` is `true`. Use `/reload`
+if OpenCode does not pick up a configuration change.
+
+[opencode-pool]: https://opencode.ai/docs/mcp-servers#shared-connections
 
 Older releases registered one key per adapter, such as `codeindex-oracle`.
 `mcp install` refuses to write while such legacy keys remain. When the registered
