@@ -115,6 +115,7 @@ export const typeReferencesOf = (input: OracleParseInputType, typeSpec: Type_spe
 			range: rangeOf(input, typeName.start, anchored ? typeSpec.stop : typeName.stop),
 			rowType,
 			anchored,
+			...(typeSpec.getToken(PlSqlParser.REF, 0) === null ? {} : {objectRef: true}),
 		},
 	];
 };

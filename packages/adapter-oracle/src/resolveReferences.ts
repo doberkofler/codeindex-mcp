@@ -2,6 +2,7 @@ import {type DiagnosticType, type IndexedOccurrenceType} from '@codeindex/adapte
 import {isStoredOracleDeclaration} from './declarationStorage.ts';
 import {OracleDiagnosticCollector} from './diagnostics.ts';
 import {type OracleFileAnalysisType} from './extractSymbols.ts';
+import {type ObjectTypeHierarchyType} from './objectTypeHierarchy.ts';
 import {occurrenceOf} from './referenceOccurrences.ts';
 import {bulkFieldSymbolsOf} from './resolveRecords.ts';
 import {resolvePackageMember, resolveSite, syntheticSite, resolveSimpleAt} from './resolveScope.ts';
@@ -58,6 +59,7 @@ export type ResolveInputType = Readonly<{
 	defaultSchema: string;
 	files: readonly OracleFileAnalysisType[];
 	packages: OraclePackageLookupMapType;
+	objectTypes?: ObjectTypeHierarchyType;
 	/** Drop occurrences whose target is not a stored declaration class. */
 	storedOnly?: boolean | undefined;
 	/** Qualification-only observation point for resolution outcomes. */

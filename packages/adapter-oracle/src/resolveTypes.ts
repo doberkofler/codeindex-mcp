@@ -1,5 +1,6 @@
 import {type OracleFileAnalysisType} from './extractSymbols.ts';
 import {builtInReturnTypeOf} from './builtInReturnTypes.ts';
+import {canonicalType, declaredTypeIdentityOf, objectCompatibility, typesCompatible} from './overloadTypes.ts';
 import {type ChoiceCandidateType, type ResolutionType, type ResolveStateType} from './resolveReferences.ts';
 import {type OracleDeclarationType, type OracleReferenceSiteType, type OracleTypeReferenceType} from './syntax.ts';
 import {tableColumnTypeOf} from './tableColumns.ts';
@@ -22,75 +23,6 @@ export type LocatedDeclarationType = Readonly<{declaration: OracleDeclarationTyp
 
 /** Either form of a declaration target: an identifier or a located declaration. */
 type TypeSourceType = Readonly<{symbolId: string}> | Readonly<{located: LocatedDeclarationType}>;
-
-const TYPE_EQUIVALENTS: Readonly<Record<string, string>> = {
-	VARCHAR: 'VARCHAR2',
-	NVARCHAR: 'NVARCHAR2',
-	DECIMAL: 'NUMBER',
-	NUMERIC: 'NUMBER',
-	INT: 'INTEGER',
-	SMALLINT: 'INTEGER',
-};
-
-const NUMERIC_FAMILY = new Set([
-	'NUMBER',
-	'PLS_INTEGER',
-	'SIMPLE_INTEGER',
-	'BINARY_INTEGER',
-	'INTEGER',
-	'INT',
-	'SMALLINT',
-	'DECIMAL',
-	'NUMERIC',
-	'FLOAT',
-	'REAL',
-	'BINARY_FLOAT',
-	'BINARY_DOUBLE',
-	'NATURAL',
-	'NATURALN',
-	'POSITIVE',
-	'POSITIVEN',
-]);
-
-const CHARACTER_FAMILY = new Set(['VARCHAR2', 'VARCHAR', 'CHAR', 'NCHAR', 'NVARCHAR2', 'CLOB', 'NCLOB', 'LONG']);
-
-/** Oracle JSON types are one inheritance chain rooted at `JSON_ELEMENT_T`. */
-const JSON_PARENTS: Readonly<Record<string, string>> = {
-	JSON_OBJECT_T: 'JSON_ELEMENT_T',
-	JSON_ARRAY_T: 'JSON_ELEMENT_T',
-};
-
-const canonicalType = (canonical: string): string => TYPE_EQUIVALENTS[canonical] ?? canonical;
-
-const familyOf = (canonical: string): string | null => {
-	if (NUMERIC_FAMILY.has(canonical)) {
-		return 'numeric';
-	}
-
-	return CHARACTER_FAMILY.has(canonical) ? 'character' : null;
-};
-
-/**
- * Reports whether one argument type can bind one parameter type.
- *
- * @param argument - Argument type identity.
- * @param expected - Parameter type identity.
- * @param exact - Whether only exact spelling and known inheritance may match.
- * @returns Whether the argument is compatible with the parameter.
- */
-const typesCompatible = (argument: string, expected: string, exact: boolean): boolean => {
-	if (argument === expected || JSON_PARENTS[argument] === expected) {
-		return true;
-	}
-
-	if (exact) {
-		return false;
-	}
-
-	const family = familyOf(argument);
-
-	return family !== null && family === familyOf(expected);
-};
 
 /**
  * Locates the declaration a symbol identifier belongs to.
@@ -160,6 +92,9 @@ type TypeTargetType = Readonly<{
 	binding: TypeBindingType;
 }>;
 
+const schemaOf = (state: ResolveStateType, declaration: OracleDeclarationType): string =>
+	state.file.parse.units[declaration.unit]?.schema.canonical ?? state.input.defaultSchema;
+
 const typeTargetOf = (services: ResolutionServicesType, state: ResolveStateType, located: LocatedDeclarationType): TypeTargetType | null => {
 	const [reference] = located.declaration.typeReferences;
 
@@ -197,7 +132,12 @@ const typeIdentityOf = (services: ResolutionServicesType, state: ResolveStateTyp
 	}
 
 	const located = 'located' in source ? source.located : declarationAt(state, source.symbolId);
-	const target = located === null ? null : typeTargetOf(services, state, located);
+
+	if (located === null) {
+		return null;
+	}
+
+	const target = typeTargetOf(services, state, located);
 
 	if (target === null) {
 		return null;
@@ -208,17 +148,18 @@ const typeIdentityOf = (services: ResolutionServicesType, state: ResolveStateTyp
 		return symbolId === null ? (columnType ?? null) : typeIdentityOf(services, target.state, {symbolId}, depth + 1);
 	}
 
-	if (target.binding.symbolId === null) {
-		return canonicalType(target.canonical);
-	}
-
-	const declaration = declarationAt(target.state, target.binding.symbolId);
+	const declaration = target.binding.symbolId === null ? null : declarationAt(target.state, target.binding.symbolId);
 
 	if (declaration?.declaration.kind === 'subtype') {
 		return typeIdentityOf(services, target.state, {located: declaration}, depth + 1);
 	}
 
-	return declaration === null ? canonicalType(target.canonical) : canonicalType(declaration.declaration.name.canonical);
+	return declaredTypeIdentityOf(target.state.input.objectTypes, {
+		schema: schemaOf(target.state, located.declaration),
+		reference: target.reference,
+		localType: declaration?.declaration.kind,
+		fallback: canonicalType(declaration?.declaration.name.canonical ?? target.canonical),
+	});
 };
 
 /**
@@ -298,9 +239,12 @@ const resolvedArgumentTypeOf = (context: ArgumentTypeContextType, argument: NonN
 		return identity;
 	}
 
-	return declarationAt(context.state, resolution.symbolId)?.declaration.kind === 'function'
-		? identity
-		: (collectionElementTypeOf(context.services, context.state, resolution.symbolId, 0) ?? identity);
+	if (declarationAt(context.state, resolution.symbolId)?.declaration.kind === 'function') {
+		return identity;
+	}
+
+	const element = collectionElementTypeOf(context.services, context.state, resolution.symbolId, 0);
+	return element ?? (context.state.input.objectTypes?.has(identity) === true ? null : identity);
 };
 
 // Keep the existing expression heuristics without adding table evidence to a leading fragment.
@@ -385,11 +329,14 @@ const candidateTypeLocation = (
 ): Readonly<{fileIndex: number; declarationIndex: number}> | undefined => {
 	const location = state.symbolDeclarations.get(candidate.symbolId);
 
-	if (!reference.anchored || reference.name.parts.length < 2 || state.tableColumns === undefined || location === undefined) {
+	const needsAuthoredScope =
+		state.input.objectTypes !== undefined || (reference.anchored && reference.name.parts.length >= 2 && state.tableColumns !== undefined);
+
+	if (!needsAuthoredScope || location === undefined) {
 		return location;
 	}
 
-	// A spec and body share an ID, but anchor lookup needs the candidate's authored scope.
+	// A spec and body share an ID, but type lookup can depend on the candidate's authored scope.
 	if (state.input.files[location.fileIndex]?.parse.declarations[location.declarationIndex] === candidate.declaration) {
 		return location;
 	}
@@ -440,15 +387,26 @@ const parameterTypeIdentityOf = (
 
 	const target = resolved.binding.symbolId === null ? null : declarationAt(resolved.state, resolved.binding.symbolId);
 
-	return target?.declaration.kind === 'subtype' ? (typeIdentityOf(services, resolved.state, {located: target}, 0) ?? canonical) : canonical;
+	return target?.declaration.kind === 'subtype'
+		? (typeIdentityOf(services, resolved.state, {located: target}, 0) ?? canonical)
+		: declaredTypeIdentityOf(state.input.objectTypes, {
+				schema: schemaOf(resolved.state, candidate.declaration),
+				reference,
+				localType: target?.declaration.kind,
+				fallback: canonical,
+			});
 };
 
-const candidateAcceptsTypes = (
+type CandidateCompatibilityType = 'compatible' | 'incompatible' | 'uncertain-object';
+
+const candidateCompatibility = (
 	services: ResolutionServicesType,
 	state: ResolveStateType,
 	candidate: ChoiceCandidateType,
 	input: Readonly<{site: OracleReferenceSiteType; exact: boolean}>,
-): boolean => {
+): CandidateCompatibilityType => {
+	let uncertainObject = false;
+
 	for (const {parameter, argument} of parameterMatchesOf(candidate, input.site)) {
 		if (parameter.mode === 'OUT') {
 			continue;
@@ -457,20 +415,34 @@ const candidateAcceptsTypes = (
 		const argumentType = argumentTypeOf({services, state, site: input.site, depth: 0}, argument);
 		const parameterType = parameter.typeReferences.at(0);
 
-		if (argumentType === null || parameterType === undefined || parameterType.rowType) {
+		if (argumentType === null) {
 			continue;
 		}
 
-		const expected = parameterTypeIdentityOf(services, withoutPartialTableTypes(state, argument), candidate, parameterType);
+		const expected =
+			parameterType === undefined || parameterType.rowType
+				? null
+				: parameterTypeIdentityOf(services, withoutPartialTableTypes(state, argument), candidate, parameterType);
+		const objectMatch = objectCompatibility(state.input.objectTypes, {
+			argument: argumentType,
+			expected,
+			mode: parameter.mode,
+			partial: argument.partialExpression === true,
+		});
 
-		if (expected === null || expected === '') {
-			continue;
-		} else if (!typesCompatible(argumentType, expected, input.exact)) {
-			return false;
+		if (objectMatch === 'unknown') {
+			uncertainObject = true;
+		}
+
+		if (
+			objectMatch === 'incompatible' ||
+			(objectMatch === 'not-applicable' && expected !== null && expected !== '' && !typesCompatible(argumentType, expected, input.exact))
+		) {
+			return 'incompatible';
 		}
 	}
 
-	return true;
+	return uncertainObject ? 'uncertain-object' : 'compatible';
 };
 
 /**
@@ -492,4 +464,12 @@ export const filterByTypes = (
 	state: ResolveStateType,
 	candidates: readonly ChoiceCandidateType[],
 	input: Readonly<{site: OracleReferenceSiteType; exact: boolean}>,
-): readonly ChoiceCandidateType[] => candidates.filter((candidate) => candidateAcceptsTypes(services, state, candidate, input));
+): readonly ChoiceCandidateType[] => {
+	const fitting = candidates.flatMap((candidate) => {
+		const compatibility = candidateCompatibility(services, state, candidate, input);
+		return compatibility === 'incompatible' ? [] : [{candidate, compatibility}];
+	});
+
+	// Elimination cannot select an overload whose object-type compatibility is unproven.
+	return fitting.length === 1 && fitting[0]?.compatibility === 'uncertain-object' ? candidates : fitting.map(({candidate}) => candidate);
+};

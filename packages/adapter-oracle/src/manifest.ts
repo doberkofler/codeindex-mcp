@@ -21,6 +21,7 @@ const OracleManifestSchema = z.object({
 		.min(1)
 		.default(() => [...DEFAULT_ORACLE_SOURCE_EXTENSIONS]),
 	include: z.array(z.string().min(1)).min(1),
+	objectTypeSpecs: z.array(z.string().min(1)).optional(),
 	exclude: z.array(z.string().min(1)).default([]),
 });
 
@@ -59,7 +60,7 @@ export const parseOracleManifest = (source: unknown): OracleManifestType => {
 		throw new Error(`Invalid Oracle manifest:\n${z.prettifyError(parsed.error)}`);
 	}
 
-	for (const pattern of [...parsed.data.include, ...parsed.data.exclude]) {
+	for (const pattern of [...parsed.data.include, ...(parsed.data.objectTypeSpecs ?? []), ...parsed.data.exclude]) {
 		if (!isSafePattern(pattern)) {
 			throw new Error(`Invalid Oracle manifest pattern; expected a workspace-relative POSIX glob: ${pattern}`);
 		}
@@ -89,25 +90,25 @@ export const readOracleManifest = (manifestPath: string): OracleManifestFileType
 	return {manifest, manifestPath, manifestBytes, canonicalSchema: defaultSchemaName(manifest.defaultSchema)};
 };
 
+const matchesAny = (relativePath: string, patterns: readonly string[]): boolean => patterns.some((pattern) => path.matchesGlob(relativePath, pattern));
+
 /**
- * Reports whether a workspace-relative path matches the manifest.
+ * Classifies matched inputs; explicitly opted-in evidence stays resolution-only.
  *
  * @param relativePath - Workspace-relative POSIX path.
  * @param manifest - Validated Oracle manifest.
- * @returns Whether the file is included and not excluded.
+ * @returns The matched input kind, or null when the path is outside scope.
  */
-export const matchesOracleManifest = (relativePath: string, manifest: OracleManifestType): boolean => {
-	if (!manifest.extensions.some((extension) => relativePath.endsWith(extension))) {
-		return false;
+export const oracleInputKind = (relativePath: string, manifest: OracleManifestType): 'source' | 'object-type-spec' | null => {
+	if (matchesAny(relativePath, manifest.exclude)) {
+		return null;
 	}
 
-	const included = manifest.include.some((pattern) => path.matchesGlob(relativePath, pattern));
-
-	if (!included) {
-		return false;
+	if (matchesAny(relativePath, manifest.objectTypeSpecs ?? [])) {
+		return 'object-type-spec';
 	}
 
-	return !manifest.exclude.some((pattern) => path.matchesGlob(relativePath, pattern));
+	return manifest.extensions.some((extension) => relativePath.endsWith(extension)) && matchesAny(relativePath, manifest.include) ? 'source' : null;
 };
 
 /**
@@ -147,9 +148,13 @@ export const discoverOracleFiles = (rootDir: string, manifest: OracleManifestTyp
 	const realRoot = realpathSync(rootDir);
 	const files: OracleDiscoveredFileType[] = [];
 	let excludedFileCount = 0;
+	const objectTypeSpecs = manifest.objectTypeSpecs ?? [];
 
 	for (const candidate of candidates.sort()) {
-		if (!isOracleSourcePath(candidate, manifest.extensions)) {
+		if (
+			!isOracleSourcePath(candidate, manifest.extensions) &&
+			(objectTypeSpecs.length === 0 || !matchesAny(relative(rootDir, candidate).split(sep).join('/'), objectTypeSpecs))
+		) {
 			continue;
 		}
 
@@ -163,7 +168,7 @@ export const discoverOracleFiles = (rootDir: string, manifest: OracleManifestTyp
 
 		const relativePath = relativeToRoot.split(sep).join('/');
 
-		if (matchesOracleManifest(relativePath, manifest)) {
+		if (oracleInputKind(relativePath, manifest) !== null) {
 			files.push({absolutePath: realCandidate, relativePath});
 		} else {
 			excludedFileCount += 1;

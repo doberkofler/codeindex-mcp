@@ -186,6 +186,7 @@ export const typeReferencesOf = (state: OracleParserStateType, start: number, en
 					range: state.cursor.rawRange(declaredName.startIndex, declaredName.endIndex),
 					rowType: false,
 					anchored: false,
+					...(state.cursor.word(state.cursor.previous(declaredName.startIndex), 'REF') ? {objectRef: true} : {}),
 				},
 			];
 };

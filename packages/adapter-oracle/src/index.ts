@@ -25,7 +25,8 @@ import {
 import {extractOracleDependencies} from './extractDependencies.ts';
 import {extractOracleSymbols, type OracleContextSymbolsType, type OracleParsedFileType} from './extractSymbols.ts';
 import {mergeAdapterStats, oraclePublicationStats} from './publicationStats.ts';
-import {matchesOracleManifest, readOracleManifest} from './manifest.ts';
+import {oracleInputKind, readOracleManifest, type OracleManifestFileType} from './manifest.ts';
+import {buildObjectTypeHierarchy, readObjectTypeSpec} from './objectTypeHierarchy.ts';
 import {assertOracleParserBinding, structuralOracleParserBinding, type OracleParserBindingType} from './parserBinding.ts';
 import {normalizeOracleQueryName} from './queryNames.ts';
 import {resolveOracleReferences} from './resolveReferences.ts';
@@ -117,28 +118,49 @@ const mergePublicationFacts = (contexts: readonly ContextResultType[]): Extracte
 	};
 };
 
-const parseContext = (
+type ParsedContextInputsType = Readonly<{
+	parsed: readonly OracleParsedFileType[];
+	diagnostics: readonly DiagnosticType[];
+	sources: ReadonlyMap<string, string>;
+	typeSpecs: readonly NonNullable<ReturnType<typeof readObjectTypeSpec>>[];
+}>;
+
+const parseContextInputs = (
 	input: Readonly<{
-		config: AdapterConfigType;
-		context: AdapterConfigType['projects'][number];
+		context: string;
+		manifest: OracleManifestFileType;
 		scan: ScanResultType;
 		parser: OracleParserBindingType['parser'];
 		cache?: AdapterArtifactCacheType;
 		executionContext?: AdapterExecutionContextType;
 	}>,
-): ContextResultType => {
-	const {config, context, scan, parser, cache, executionContext} = input;
-	executionContext?.throwIfCancellationRequested();
-	const startedAt = performance.now();
-	const manifest = readOracleManifest(context.projectFilePath);
+): ParsedContextInputsType => {
+	const {context, manifest, scan, parser, cache, executionContext} = input;
 	const parsed: OracleParsedFileType[] = [];
 	const diagnostics: DiagnosticType[] = [];
 	const sources = new Map<string, string>();
-	const parseStartedAt = performance.now();
-	const digestKind = parseDigestKindOf(context.name);
+	const digestKind = parseDigestKindOf(context);
+	const typeSpecs: NonNullable<ReturnType<typeof readObjectTypeSpec>>[] = [];
 
-	for (const file of scan.files.filter((candidate) => matchesOracleManifest(candidate.path, manifest.manifest))) {
+	for (const file of scan.files) {
+		const kind = oracleInputKind(file.path, manifest.manifest);
+
+		if (kind === null) {
+			continue;
+		}
+
 		executionContext?.throwIfCancellationRequested();
+
+		if (kind === 'object-type-spec') {
+			const spec = readObjectTypeSpec(file, manifest.canonicalSchema);
+
+			if (spec !== null) {
+				typeSpecs.push(spec);
+			}
+
+			continue;
+		}
+
 		const source = readFileSync(file.absolutePath, 'utf8');
 		const parse = parser({source, path: file.path, defaultSchema: manifest.canonicalSchema});
 		const artifact = {contentSha256: file.sha256, kind: digestKind};
@@ -152,6 +174,25 @@ const parseContext = (
 		diagnostics.push(...parse.diagnostics);
 	}
 
+	return {parsed, diagnostics, sources, typeSpecs};
+};
+
+const parseContext = (
+	input: Readonly<{
+		config: AdapterConfigType;
+		context: AdapterConfigType['projects'][number];
+		scan: ScanResultType;
+		parser: OracleParserBindingType['parser'];
+		cache?: AdapterArtifactCacheType;
+		executionContext?: AdapterExecutionContextType;
+	}>,
+): ContextResultType => {
+	const {config, context, executionContext} = input;
+	executionContext?.throwIfCancellationRequested();
+	const startedAt = performance.now();
+	const manifest = readOracleManifest(context.projectFilePath);
+	const parseStartedAt = performance.now();
+	const {parsed, diagnostics, sources, typeSpecs} = parseContextInputs({...input, context: context.name, manifest});
 	const readParseMs = Math.round(performance.now() - parseStartedAt);
 	executionContext?.throwIfCancellationRequested();
 	const symbolsStartedAt = performance.now();
@@ -164,6 +205,7 @@ const parseContext = (
 		defaultSchema: manifest.canonicalSchema,
 		files: symbols.analyses,
 		packages: symbols.packages,
+		...((manifest.manifest.objectTypeSpecs?.length ?? 0) === 0 ? {} : {objectTypes: buildObjectTypeHierarchy(typeSpecs)}),
 		storedOnly: true,
 	});
 	const referencesMs = Math.round(performance.now() - referencesStartedAt);
@@ -305,15 +347,6 @@ const build = (
 };
 
 /**
- * Creates an Oracle extractor bound to one parser implementation.
- *
- * Production binds the structural parser. Qualification binds the ANTLR parser
- * in a separate, dynamically loaded module.
- *
- * @param binding - Parser implementation and its serializable identity.
- * @returns The adapter bound to that parser.
- */
-/**
  * Proves that persisted Oracle facts still describe the current sources.
  *
  * A file whose parser output is unchanged contributes identical symbols,
@@ -322,7 +355,8 @@ const build = (
  * compared against the digest captured when its facts were published. Any doubt
  * returns false and forces a full extraction.
  *
- * @param input - Scan, published manifest, artifact reader, and parser binding.
+ * @param input - Scan, published manifest, and artifact reader.
+ * @param binding - Bound parser used to recompute changed source facts.
  * @returns True when every changed file produces its published parser output.
  */
 const canReusePublishedFacts = (input: AdapterFactReuseInputType, binding: OracleParserBindingType): boolean => {
@@ -347,8 +381,14 @@ const canReusePublishedFacts = (input: AdapterFactReuseInputType, binding: Oracl
 
 		for (const context of input.config.projects) {
 			const manifest = readOracleManifest(context.projectFilePath);
+			const inputKind = oracleInputKind(file.path, manifest.manifest);
 
-			if (!matchesOracleManifest(file.path, manifest.manifest)) {
+			if (inputKind === 'object-type-spec') {
+				// These inputs affect resolution across the context and have no source parser digest.
+				return false;
+			}
+
+			if (inputKind === null) {
 				continue;
 			}
 

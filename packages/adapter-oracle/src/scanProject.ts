@@ -16,7 +16,7 @@ import {oracleParserIdOfConfig} from './parserBinding.ts';
 import {oracleParserIdentityOf} from './parserIdentity.ts';
 
 export const ORACLE_EXTRACTOR_ID = 'oracle';
-export const ORACLE_EXTRACTOR_VERSION = '0.5.0';
+export const ORACLE_EXTRACTOR_VERSION = '0.6.0';
 
 const {isAbsolute, relative, sep} = path;
 

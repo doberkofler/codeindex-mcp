@@ -17,7 +17,7 @@ const GLOB_MARKER = /[*?[\]{}()]/u;
 
 const uniqueSorted = (values: Iterable<string>): readonly string[] => [...new Set(values)].sort();
 
-const candidateRootOf = (pattern: string, extensions: readonly string[]): string => {
+const candidateRootOf = (pattern: string, extensions?: readonly string[]): string => {
 	const marker = pattern.search(GLOB_MARKER);
 	const fixed = marker === -1 ? pattern : pattern.slice(0, marker);
 	const trimmed = fixed.replace(/\/+$/u, '');
@@ -26,8 +26,8 @@ const candidateRootOf = (pattern: string, extensions: readonly string[]): string
 		return '';
 	}
 
-	if (marker === -1) {
-		return extensions.some((extension) => trimmed.endsWith(extension)) ? (dirname(trimmed) === '.' ? '' : dirname(trimmed)) : trimmed;
+	if (marker === -1 && extensions !== undefined && !extensions.some((extension) => trimmed.endsWith(extension))) {
+		return trimmed;
 	}
 
 	return fixed.endsWith('/') ? trimmed : dirname(trimmed) === '.' ? '' : dirname(trimmed);
@@ -61,14 +61,30 @@ export const createOracleWatchPlan = (config: AdapterConfigType, scan: ScanResul
 				}
 			}),
 		),
-		scopes: manifests.map(({manifest}) => ({
-			candidateRoots: uniqueSorted(manifest.include.map((pattern) => candidateRootOf(pattern, manifest.extensions))),
-			includeRules: manifest.include.map(globRule),
-			excludeRules: [
+		scopes: manifests.flatMap(({manifest}) => {
+			const objectTypeRules = manifest.objectTypeSpecs?.map(globRule) ?? [];
+			const excludeRules = [
 				...ORACLE_IGNORED_SEGMENTS.map((segment): AdapterWatchRuleType => ({kind: 'segment', segment, ignoreCase: true})),
 				...manifest.exclude.map(globRule),
-			],
-			sourceRules: manifest.extensions.map((suffix): AdapterWatchRuleType => ({kind: 'suffix', suffix})),
-		})),
+			];
+			const source = {
+				candidateRoots: uniqueSorted(manifest.include.map((pattern) => candidateRootOf(pattern, manifest.extensions))),
+				includeRules: manifest.include.map(globRule),
+				excludeRules,
+				sourceRules: manifest.extensions.map((suffix): AdapterWatchRuleType => ({kind: 'suffix', suffix})),
+			};
+
+			return objectTypeRules.length === 0
+				? [source]
+				: [
+						source,
+						{
+							candidateRoots: uniqueSorted((manifest.objectTypeSpecs ?? []).map((pattern) => candidateRootOf(pattern))),
+							includeRules: objectTypeRules,
+							excludeRules,
+							sourceRules: objectTypeRules,
+						},
+					];
+		}),
 	});
 };

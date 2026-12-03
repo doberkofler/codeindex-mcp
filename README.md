@@ -366,6 +366,7 @@ Example `oracle-index.json`:
 	"defaultSchema": "APP",
 	"extensions": [".pks", ".pkg", ".pkb", ".prc", ".fnc", ".sql"],
 	"include": ["database/**/*"],
+	"objectTypeSpecs": ["types/**/*.tps"],
 	"exclude": ["**/generated/**"]
 }
 ```
@@ -373,6 +374,12 @@ Example `oracle-index.json`:
 Patterns are workspace-relative POSIX globs. `extensions` is optional; when
 omitted it defaults to `.pks`, `.pkg`, `.pkb`, `.prc`, and `.fnc`. Add `.sql` or
 `.pls` when those files should be published.
+
+Optional `objectTypeSpecs` globs select authored files containing one
+`CREATE TYPE` object specification each. They apply independently of `include`
+and `extensions`, and respect `exclude`. The adapter uses supported `UNDER`
+chains as evidence for overload resolution. It watches these files for changes
+without publishing their symbols.
 
 Unquoted Oracle names use canonical uppercase spelling; quoted names preserve
 authored spelling. Natural qualified queries such as `PACKAGE_NAME.ROUTINE_NAME`

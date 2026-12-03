@@ -44,6 +44,8 @@ export type OracleTypeReferenceType = Readonly<{
 	rowType: boolean;
 	/** True for a `%TYPE` anchor. */
 	anchored: boolean;
+	/** True for a reference to an object, rather than the object value itself. */
+	objectRef?: true;
 }>;
 
 export type OracleParameterType = Readonly<{
