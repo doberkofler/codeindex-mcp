@@ -2,6 +2,7 @@ import {parentPort} from 'node:worker_threads';
 import {type AdapterWatchPlanType} from '@codeindex/adapter-sdk';
 import {isAdapterDescriptor, loadAdaptersFromDescriptors, type AdapterSetType, type ResolvedAdapterDescriptorType} from '../../adapters/loader.ts';
 import {configuredAdapters, type ConfigType} from '../config/config.ts';
+import {RefreshChangesSchema, type RefreshChangesType} from '../freshness/refreshChanges.ts';
 import {debugFor, enableDebug} from '../logging/debug.ts';
 import {createLogger} from '../logging/logger.ts';
 import {type BuildReportType} from '../model.ts';
@@ -29,6 +30,7 @@ export type BuildWorkerDataType = Readonly<{
 	force: boolean;
 	ownerId: string;
 	cancellationBuffer: SharedArrayBuffer;
+	changes?: RefreshChangesType | undefined;
 	startedAtEpoch?: number;
 	debug: boolean;
 }>;
@@ -63,6 +65,7 @@ type BuildWorkerRequestType = Readonly<{
 	force: boolean;
 	ownerId: string;
 	cancellationBuffer: SharedArrayBuffer;
+	changes?: RefreshChangesType | undefined;
 	startedAtEpoch?: number;
 	debug: boolean;
 	databaseContext?: DatabaseOpenContextType;
@@ -94,7 +97,8 @@ const hasBuildFields = (value: Readonly<Record<string, unknown>>): boolean =>
 	isAdapterScope(value['adapterIds']) &&
 	typeof value['force'] === 'boolean' &&
 	typeof value['ownerId'] === 'string' &&
-	value['cancellationBuffer'] instanceof SharedArrayBuffer;
+	value['cancellationBuffer'] instanceof SharedArrayBuffer &&
+	(value['changes'] === undefined || RefreshChangesSchema.safeParse(value['changes']).success);
 
 export const isBuildWorkerData = (value: unknown): value is BuildWorkerDataType => {
 	if (!isRecord(value) || value['kind'] !== 'code-index-build') {
@@ -169,6 +173,7 @@ type BuildRequestType = Readonly<{
 	force: boolean;
 	ownerId: string;
 	cancellationBuffer: SharedArrayBuffer;
+	changes?: RefreshChangesType | undefined;
 	startedAtEpoch?: number | undefined;
 }>;
 
@@ -274,6 +279,7 @@ const performBuild = async (
 			startedAtEpoch,
 			isCancelled: executionContext.isCancellationRequested,
 			executionContext,
+			changes: request.changes,
 			onScans: (captured): void => {
 				scans = captured;
 				watchPlanUpdates = createAdapterWatchPlans(request.config, targets, captured);

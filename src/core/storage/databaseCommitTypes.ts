@@ -69,6 +69,8 @@ export type MultiGenerationCommitInputType = Readonly<{
 	readonly mode?: 'insert' | 'revise' | undefined;
 	/** Cooperative cancellation checked during insertion and before COMMIT. */
 	readonly isCancelled?: (() => boolean) | undefined;
+	/** Rejects an invalidated candidate while the transaction can still roll back. */
+	readonly validatePublication?: (() => void) | undefined;
 }>;
 
 /** Refresh framing shared by a fact-writing commit and a fact-reuse commit. */

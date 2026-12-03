@@ -395,12 +395,11 @@ const writeCommitTransaction = (
 			aggregateStages: persistedAdapterStages(writer, input.generationId),
 		}),
 	);
-	checkCancellation();
-
 	measurements.contentGcMs = published.contentGcMs;
 	measurements.publicationMetadataMs = published.publicationMetadataMs;
 	measurements.plannerStatisticsMs = published.plannerStatisticsMs;
 	measurements.report = {...published.report, changedPaths: measurements.changedPaths, writtenRows: measurements.writtenRows};
+	input.validatePublication?.();
 };
 
 /**

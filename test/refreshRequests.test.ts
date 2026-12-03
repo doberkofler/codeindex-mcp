@@ -13,7 +13,7 @@ describe('RefreshCoordinator manual requests during scoped work', () => {
 		const coordinator = new RefreshCoordinator({
 			adapters: [ORACLE_ADAPTER, TYPESCRIPT_ADAPTER],
 			initiallyCurrent: true,
-			runRefresh: async (reason, adapterIds, force, signal): Promise<BuildReportType> => {
+			runRefresh: async (reason, adapterIds, force, {signal}): Promise<BuildReportType> => {
 				calls.push({reason, adapterIds, force, signal, at: 0});
 
 				if (calls.length === 1) {
@@ -47,7 +47,7 @@ describe('RefreshCoordinator manual force strength', () => {
 		const coordinator = new RefreshCoordinator({
 			adapters: [ORACLE_ADAPTER, TYPESCRIPT_ADAPTER],
 			initiallyCurrent: true,
-			runRefresh: async (reason, adapterIds, force, signal): Promise<BuildReportType> => {
+			runRefresh: async (reason, adapterIds, force, {signal}): Promise<BuildReportType> => {
 				calls.push({reason, adapterIds, force, signal, at: 0});
 
 				if (calls.length === 1) {

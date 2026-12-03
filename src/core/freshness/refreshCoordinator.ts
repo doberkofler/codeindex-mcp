@@ -1,6 +1,7 @@
 import {debugFor} from '../logging/debug.ts';
 import {type LoggerType} from '../logging/logger.ts';
 import {type BuildReportType, type QueryFreshnessType} from '../model.ts';
+import {type RefreshChangesType} from './refreshChanges.ts';
 import {systemClock, type ClockType} from './refreshClock.ts';
 import {createRefreshReducerState, reduceRefresh, type ActiveRefreshAttemptType, type RefreshReducerStateType} from './refreshReducer.ts';
 import {
@@ -22,6 +23,7 @@ import {
 	type RefreshChangeRequestType,
 	type RefreshCoordinatorOptionsType,
 	type RefreshCoordinatorSnapshotType,
+	type RefreshExecutionType,
 	type RefreshManualRequestType,
 	type RefreshReconcileRequestType,
 	type RefreshStartupRequestType,
@@ -33,6 +35,7 @@ export {
 	type RefreshChangeRequestType,
 	type RefreshCoordinatorOptionsType,
 	type RefreshCoordinatorSnapshotType,
+	type RefreshExecutionType,
 	type RefreshManualRequestType,
 	type RefreshReconcileRequestType,
 	type RefreshStartupRequestType,
@@ -44,12 +47,6 @@ type WaitingRequestType = Readonly<{
 	resolve: (report: BuildReportType) => void;
 	reject: (error: unknown) => void;
 }>;
-
-const scopeIntersects = (attempt: ActiveRefreshAttemptType, adapterIds: RefreshAdapterScopeType): boolean =>
-	adapterIds === null ||
-	adapterIds.length === 0 ||
-	attempt.adapterIds === null ||
-	adapterIds.some((adapterId) => attempt.selectedAdapterIds.includes(adapterId));
 
 /**
  * Owns refresh scheduling and freshness state.
@@ -72,6 +69,7 @@ export class RefreshCoordinator {
 	#state: RefreshReducerStateType;
 	#running: Promise<void> | null = null;
 	#abort: AbortController | null = null;
+	#changes: RefreshChangesType = [];
 	#nextRequestId = 1;
 	#started = false;
 
@@ -126,7 +124,14 @@ export class RefreshCoordinator {
 
 		if (requestValue.kind === 'change') {
 			const {adapterIds, paths} = requestValue;
-			const {active} = this.#state;
+			// A hint queues a new epoch immediately. The active build checks its
+			// affected inputs before publication; only shutdown cancels extraction.
+			for (const {adapterId, counter} of this.#changes) {
+				if (adapterIds === null || adapterIds.length === 0 || adapterIds.includes(adapterId)) {
+					Atomics.add(new Int32Array(counter), 0, 1);
+				}
+			}
+
 			this.#state = reduceRefresh(this.#state, {
 				type: 'request',
 				now,
@@ -144,10 +149,6 @@ export class RefreshCoordinator {
 				adapterCount: adapterIds?.length ?? null,
 				adapterIds,
 			});
-
-			if (active !== null && scopeIntersects(active, adapterIds)) {
-				this.#abortActive();
-			}
 		} else {
 			const reason = requestValue.kind === 'startup' ? 'startup' : 'reconcile';
 			this.#state = reduceRefresh(this.#state, {
@@ -205,7 +206,7 @@ export class RefreshCoordinator {
 
 		this.#state = reduceRefresh(this.#state, {type: 'close', now: this.#clock.now()});
 		this.#timers.clearAll();
-		this.#abortActive();
+		this.#abort?.abort();
 		const error = new Error('Refresh coordinator closed');
 
 		for (const waiting of this.#waiting.values()) {
@@ -247,14 +248,6 @@ export class RefreshCoordinator {
 		}
 	}
 
-	#abortActive(): void {
-		if (this.#abort !== null && !this.#abort.signal.aborted) {
-			this.#record('refresh_invalidated');
-			debug('active refresh cancelled');
-			this.#abort.abort();
-		}
-	}
-
 	#schedule(): void {
 		this.#timers.clearDebounce();
 		const deadline = nextRefreshDeadline(this.#state);
@@ -290,6 +283,10 @@ export class RefreshCoordinator {
 
 		const abort = new AbortController();
 		this.#abort = abort;
+		this.#changes = attempt.selectedAdapterIds.map((adapterId) => ({
+			adapterId,
+			counter: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
+		}));
 		this.#record('refresh_started', {
 			reason: attempt.reason,
 			dirtyFileCount: dirtyFileCount(this.#state, attempt.adapterIds),
@@ -298,26 +295,25 @@ export class RefreshCoordinator {
 			force: attempt.force,
 		});
 		debug('refresh run', {reason: attempt.reason, adapters: attempt.adapterIds, force: attempt.force});
-		this.#running = this.#runAttempt(attempt, abort);
+		this.#running = this.#runAttempt(attempt, {signal: abort.signal, changes: this.#changes});
 	}
 
-	async #runAttempt(attempt: ActiveRefreshAttemptType, abort: AbortController): Promise<void> {
+	async #runAttempt(attempt: ActiveRefreshAttemptType, execution: RefreshExecutionType): Promise<void> {
 		try {
-			await this.#execute(attempt, abort.signal);
+			await this.#execute(attempt, execution);
 		} finally {
 			this.#running = null;
-			if (this.#abort === abort) {
-				this.#abort = null;
-			}
+			this.#abort = null;
+			this.#changes = [];
 
 			this.#armReconcile();
 			this.#schedule();
 		}
 	}
 
-	async #execute(attempt: ActiveRefreshAttemptType, signal: AbortSignal): Promise<void> {
+	async #execute(attempt: ActiveRefreshAttemptType, execution: RefreshExecutionType): Promise<void> {
 		try {
-			const report = await this.#runRefresh(attempt.reason, attempt.adapterIds, attempt.force, signal);
+			const report = await this.#runRefresh(attempt.reason, attempt.adapterIds, attempt.force, execution);
 			this.#completeReport(attempt, report);
 		} catch (error) {
 			this.#completeFailure(attempt, error);

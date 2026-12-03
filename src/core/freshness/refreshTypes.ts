@@ -1,5 +1,6 @@
 import {type LoggerType} from '../logging/logger.ts';
 import {type BuildReportType, type QueryFreshnessType, type RefreshStateType} from '../model.ts';
+import {type RefreshChangesType} from './refreshChanges.ts';
 import {type ClockType} from './refreshClock.ts';
 import {type RefreshAdapterDefinitionType} from './refreshReducer.ts';
 import {type RefreshAdapterScopeType, type RefreshReasonType} from './refreshScope.ts';
@@ -51,8 +52,10 @@ export type RefreshCoordinatorSnapshotType = Readonly<{
 	}>[];
 }>;
 
+export type RefreshExecutionType = Readonly<{signal: AbortSignal; changes: RefreshChangesType}>;
+
 export type RefreshCoordinatorOptionsType = Readonly<{
-	runRefresh: (reason: RefreshReasonType, adapterIds: RefreshAdapterScopeType, force: boolean, signal: AbortSignal) => Promise<BuildReportType>;
+	runRefresh: (reason: RefreshReasonType, adapterIds: RefreshAdapterScopeType, force: boolean, execution: RefreshExecutionType) => Promise<BuildReportType>;
 	/** Resolves an adapter-attributed failure; null means the attempt failed globally. */
 	failedAdapterId?: (error: unknown) => string | null;
 	logger: LoggerType;

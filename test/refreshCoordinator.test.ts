@@ -13,20 +13,21 @@ import {
 } from './helpers/refreshCoordinator.ts';
 
 describe('RefreshCoordinator adapter scheduling', () => {
-	it('A: keeps every captured adapter dirty when TypeScript supersedes a full attempt', async () => {
+	it('A: keeps every captured adapter dirty when validation rejects a full attempt', async () => {
 		const {clock, now, advance} = createClock();
 		const gate = new EventTarget();
 		const calls: CallType[] = [];
 		const coordinator = new RefreshCoordinator({
 			adapters: [ORACLE, TYPESCRIPT],
-			runRefresh: async (reason, adapterIds, force, signal): Promise<BuildReportType> => {
+			runRefresh: async (reason, adapterIds, force, {signal}): Promise<BuildReportType> => {
 				calls.push({reason, adapterIds, force, signal, at: now()});
 
 				if (calls.length === 1) {
 					await once(gate, 'release');
+					return report(calls.length, 'superseded');
 				}
 
-				return report(calls.length, signal.aborted ? 'superseded' : 'published');
+				return report(calls.length);
 			},
 			logger: silentLogger,
 			clock,
@@ -53,7 +54,7 @@ describe('RefreshCoordinator adapter scheduling', () => {
 				{id: 'oracle', debounceMs: 500},
 				{id: 'typescript', debounceMs: 100},
 			],
-			runRefresh: async (reason, adapterIds, force, signal): Promise<BuildReportType> => {
+			runRefresh: async (reason, adapterIds, force, {signal}): Promise<BuildReportType> => {
 				calls.push({reason, adapterIds, force, signal, at: now()});
 
 				if (calls.length === 2) {
@@ -128,14 +129,15 @@ describe('RefreshCoordinator failure and absolute deadlines', () => {
 		const calls: CallType[] = [];
 		const coordinator = new RefreshCoordinator({
 			adapters: [{id: 'typescript', debounceMs: 90_000}],
-			runRefresh: async (reason, adapterIds, force, signal): Promise<BuildReportType> => {
+			runRefresh: async (reason, adapterIds, force, {signal}): Promise<BuildReportType> => {
 				calls.push({reason, adapterIds, force, signal, at: now()});
 
 				if (calls.length === 1) {
 					await once(gate, 'release');
+					return report(calls.length, 'superseded');
 				}
 
-				return report(calls.length, signal.aborted ? 'superseded' : 'published');
+				return report(calls.length);
 			},
 			logger: silentLogger,
 			clock,
@@ -168,7 +170,7 @@ describe('RefreshCoordinator elapsed and newer deadlines', () => {
 				{id: 'oracle', debounceMs: 90_000},
 				{id: 'typescript', debounceMs: 90_000},
 			],
-			runRefresh: async (reason, adapterIds, force, signal): Promise<BuildReportType> => {
+			runRefresh: async (reason, adapterIds, force, {signal}): Promise<BuildReportType> => {
 				calls.push({reason, adapterIds, force, signal, at: now()});
 
 				if (calls.length === 2) {
@@ -194,37 +196,55 @@ describe('RefreshCoordinator elapsed and newer deadlines', () => {
 		await coordinator.close();
 	});
 
-	it('does not clear an event newer than the captured epoch when the attempt still publishes', async () => {
-		const {clock, advance} = createClock();
+	it('coalesces a burst during a full refresh into one scoped follow-up', async () => {
+		const {clock, now, advance} = createClock();
 		const gate = new EventTarget();
-		let calls = 0;
+		const calls: CallType[] = [];
 		const coordinator = new RefreshCoordinator({
-			adapters: [{id: 'typescript', debounceMs: 100}],
-			runRefresh: async (): Promise<BuildReportType> => {
-				calls += 1;
+			adapters: [ORACLE, TYPESCRIPT],
+			runRefresh: async (reason, adapterIds, force, {signal}): Promise<BuildReportType> => {
+				calls.push({reason, adapterIds, force, signal, at: now()});
 
-				if (calls === 1) {
-					await once(gate, 'release');
+				if (calls.length === 1) {
+					await Promise.race([once(gate, 'release'), once(signal, 'abort')]);
 				}
 
-				return report(calls);
+				return report(calls.length, signal.aborted ? 'superseded' : 'published');
 			},
 			logger: silentLogger,
 			clock,
 		});
 
-		coordinator.start();
-		await advance(100);
-		coordinator.request({kind: 'change', paths: ['src/new.ts'], adapterIds: ['typescript']});
-		gate.dispatchEvent(new Event('release'));
-		await flush();
+		try {
+			coordinator.start();
+			await advance(500);
+			coordinator.request({kind: 'change', paths: ['src/new.ts'], adapterIds: ['typescript']});
+			await flush();
+			await advance(500);
+			coordinator.request({kind: 'change', paths: ['src/new.ts'], adapterIds: ['typescript']});
+			await flush();
+			await advance(500);
+			coordinator.request({kind: 'change', paths: ['src/later.ts'], adapterIds: ['typescript']});
+			const finalEditAt = now();
+			gate.dispatchEvent(new Event('release'));
+			await flush();
 
-		expect(coordinator.getFreshness().state).toBe('updating');
-		expect(coordinator.isPathDirty('src/new.ts', 'typescript')).toBe(true);
-		await advance(100);
-		expect(calls).toBe(2);
-		expect(coordinator.getFreshness().state).toBe('current');
-		await coordinator.close();
+			expect(calls.filter(({signal}) => signal.aborted)).toHaveLength(0);
+			expect(calls.map(({adapterIds}) => adapterIds)).toStrictEqual([null]);
+			expect(coordinator.getFreshness(['oracle']).state).toBe('current');
+			expect(coordinator.getFreshness(['typescript']).state).toBe('updating');
+			expect(coordinator.isPathDirty('src/new.ts', 'typescript')).toBe(true);
+			expect(coordinator.isPathDirty('src/later.ts', 'typescript')).toBe(true);
+			await advance(499);
+			expect(coordinator.getFreshness().state).toBe('updating');
+			await advance(1);
+			expect(calls.map(({adapterIds}) => adapterIds)).toStrictEqual([null, ['typescript']]);
+			expect(coordinator.getFreshness().state).toBe('current');
+			expect(now() - finalEditAt).toBe(500);
+			expect(coordinator.isPathDirty('src/new.ts', 'typescript')).toBe(false);
+		} finally {
+			await coordinator.close();
+		}
 	});
 });
 
@@ -252,16 +272,18 @@ describe('RefreshCoordinator scoped invalidation', () => {
 		await coordinator.close();
 	});
 
-	it('never cancels one adapter for an event owned only by another adapter', async () => {
+	it('keeps an event outside the active adapter out of its publication checks', async () => {
 		const {clock, advance} = createClock();
 		const gate = new EventTarget();
 		const signals: AbortSignal[] = [];
+		const checkedEpochs: number[] = [];
 		const coordinator = new RefreshCoordinator({
 			adapters: [ORACLE, TYPESCRIPT],
 			initiallyCurrent: true,
-			runRefresh: async (_reason, _adapterIds, _force, signal): Promise<BuildReportType> => {
+			runRefresh: async (_reason, _adapterIds, _force, {signal, changes}): Promise<BuildReportType> => {
 				signals.push(signal);
 				await once(gate, 'release');
+				checkedEpochs.push(...changes.map(({counter}) => Atomics.load(new Int32Array(counter), 0)));
 				return report(signals.length);
 			},
 			logger: silentLogger,
@@ -275,6 +297,7 @@ describe('RefreshCoordinator scoped invalidation', () => {
 		expect(signals[0]?.aborted).toBe(false);
 		gate.dispatchEvent(new Event('release'));
 		await flush();
+		expect(checkedEpochs).toStrictEqual([0]);
 		await coordinator.close();
 	});
 });
@@ -388,7 +411,7 @@ describe('RefreshCoordinator lifecycle', () => {
 		const coordinator = new RefreshCoordinator({
 			adapters: [TYPESCRIPT],
 			initiallyCurrent: true,
-			runRefresh: async (_reason, _adapterIds, _force, signal): Promise<BuildReportType> => {
+			runRefresh: async (_reason, _adapterIds, _force, {signal}): Promise<BuildReportType> => {
 				await once(signal, 'abort');
 				return report(1, 'superseded');
 			},

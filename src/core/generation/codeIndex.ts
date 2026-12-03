@@ -54,7 +54,7 @@ import {verifyPublishedIndex} from './verifyIndex.ts';
 import {queryReadSymbol} from '../query/readSymbolQuery.ts';
 import {selectReadSymbol} from '../query/readSymbolSelection.ts';
 import {querySymbolAt} from '../query/symbolAtQuery.ts';
-import {RefreshCoordinator} from '../freshness/refreshCoordinator.ts';
+import {RefreshCoordinator, type RefreshExecutionType} from '../freshness/refreshCoordinator.ts';
 import {AdapterWatchController} from '../freshness/adapterWatchController.ts';
 import {runInProcessRefresh} from './inProcessRefresh.ts';
 import {buildGeneration} from './buildGeneration.ts';
@@ -115,9 +115,9 @@ export class CodeIndex {
 			...(options.clock === undefined ? {} : {clock: options.clock}),
 			...(options.reconcileIntervalMs === undefined ? {} : {reconcileIntervalMs: options.reconcileIntervalMs}),
 			failedAdapterId: (error): string | null => buildFailureOf(error).adapter,
-			runRefresh: async (reason, adapterIds, force, signal): Promise<BuildReportType> => {
+			runRefresh: async (reason, adapterIds, force, execution): Promise<BuildReportType> => {
 				try {
-					return await this.#performRefresh(reason, force, adapterIds, signal);
+					return await this.#performRefresh(reason, force, adapterIds, execution);
 				} catch (error) {
 					debug('coordinated refresh failed', {message: error instanceof Error ? error.message : String(error)});
 					throw error;
@@ -180,15 +180,13 @@ export class CodeIndex {
 		reason: 'startup' | 'change' | 'reconcile' | 'manual',
 		force: boolean,
 		adapterIds: readonly string[] | null,
-		signal: AbortSignal,
+		execution: RefreshExecutionType,
 	): Promise<BuildReportType> {
 		const report = await this.#activity.run({reason, force, adapterIds}, async () => {
-			if (this.#buildWorker !== null) {
-				return this.#performWorkerRefresh(reason, force, adapterIds, signal);
-			}
-
-			const inProcessReport = await this.#performInProcessRefresh(reason, force, adapterIds, signal);
-			return inProcessReport;
+			const result = await (this.#buildWorker === null
+				? this.#performInProcessRefresh(reason, force, adapterIds, execution)
+				: this.#performWorkerRefresh(reason, force, adapterIds, execution));
+			return result;
 		});
 		return report;
 	}
@@ -196,7 +194,7 @@ export class CodeIndex {
 		reason: 'startup' | 'change' | 'reconcile' | 'manual',
 		force: boolean,
 		adapterIds: readonly string[] | null,
-		signal: AbortSignal,
+		{signal, changes}: RefreshExecutionType,
 	): Promise<BuildReportType> {
 		debug('refresh start', {reason, force, adapters: adapterIds});
 		const startedAt = performance.now();
@@ -216,6 +214,7 @@ export class CodeIndex {
 				ownerId: this.#ownerId,
 				startedAtEpoch,
 				signal,
+				changes,
 				onProgress: this.#activity.update,
 			});
 
@@ -264,7 +263,7 @@ export class CodeIndex {
 		reason: 'startup' | 'change' | 'reconcile' | 'manual',
 		force: boolean,
 		adapterIds: readonly string[] | null,
-		signal: AbortSignal,
+		{signal, changes}: RefreshExecutionType,
 	): Promise<BuildReportType> {
 		debug('in-process refresh start', {reason, force, adapters: adapterIds});
 		const report = await runInProcessRefresh({
@@ -292,6 +291,7 @@ export class CodeIndex {
 					startedAtEpoch,
 					...(this.#override === undefined ? {} : {extractor: this.#override}),
 					isCancelled: () => signal.aborted,
+					changes,
 					onProgress: this.#activity.update,
 				});
 				if (built.outcome !== 'superseded') {

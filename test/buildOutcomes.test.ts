@@ -1,5 +1,8 @@
-import {appendFileSync} from 'node:fs';
+import {once} from 'node:events';
+import {appendFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
+import {defineAdapterWatchPlan} from '@codeindex/adapter-sdk';
+import {watch} from 'chokidar';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {buildTypeScriptFacts, scanTypeScriptProject, typeScriptExtractor} from '@codeindex/adapter-typescript/index';
 import {type ExtractorType} from '../src/adapters/types.ts';
@@ -9,8 +12,14 @@ import {createCodeIndex, type CodeIndex} from '../src/core/generation/codeIndex.
 import {IndexDatabase} from '../src/core/storage/database.ts';
 import {adapterSetOf} from './helpers/adapters.ts';
 import {createFixtureConfig, silentLogger} from './helpers/fixture.ts';
+import {createRefreshClock, flushRefresh} from './helpers/refreshCoordinator.ts';
 
 const {join} = path;
+
+vi.mock(import('chokidar'), async (importOriginal) => {
+	const {FSWatcher} = await importOriginal();
+	return {watch: vi.fn<typeof watch>(() => new FSWatcher())};
+});
 
 const openDatabase = (config: ReturnType<typeof createFixtureConfig>['config']): IndexDatabase =>
 	IndexDatabase.open(config.databasePath, {
@@ -146,6 +155,42 @@ describe('closed build outcomes', () => {
 	});
 });
 
+describe('publication guard', () => {
+	it('rolls back when a source addition is reported at publication', async () => {
+		const {config, cleanup} = createFixtureConfig('simple-project');
+		const database = openDatabase(config);
+		const adapters = adapterSetOf(typeScriptExtractor);
+		const counter = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+
+		try {
+			const baseline = await buildGeneration({config, database, adapters, logger: silentLogger});
+			const report = await buildGeneration({
+				config,
+				database,
+				adapters,
+				logger: silentLogger,
+				force: true,
+				changes: [{adapterId: typeScriptExtractor.id, counter}],
+				onProgress: ({phase}): void => {
+					if (phase === 'publishing') {
+						writeFileSync(join(config.rootDir, 'src', 'late.ts'), 'export const late = 1;\n');
+						Atomics.add(new Int32Array(counter), 0, 1);
+					}
+				},
+			});
+
+			expect(report).toMatchObject({outcome: 'superseded', revision: baseline.revision});
+			expect(database.getPublishedGeneration()).toMatchObject({revision: baseline.revision, fileCount: baseline.fileCount});
+
+			const retried = await buildGeneration({config, database, adapters, logger: silentLogger});
+			expect(retried).toMatchObject({outcome: 'published', revision: baseline.revision + 1, fileCount: baseline.fileCount + 1});
+		} finally {
+			database.close();
+			cleanup();
+		}
+	});
+});
+
 describe('mid-build supersession', () => {
 	let cleanup: (() => void) | undefined;
 
@@ -206,6 +251,148 @@ describe('mid-build supersession', () => {
 			expect(events.filter((entry) => entry.event === 'build_complete')).toHaveLength(2);
 		} finally {
 			await index.close();
+		}
+	});
+});
+
+type BurstIndexType = Readonly<{
+	index: CodeIndex;
+	startWatcher: () => (symbol: string, write: boolean) => void;
+	holdNextExtraction: () => void;
+	releaseExtraction: () => void;
+	buildCalls: () => number;
+	eventCount: (event: string) => number;
+	clearEvents: () => void;
+	cleanup: () => void;
+}> &
+	Pick<ReturnType<typeof createRefreshClock>, 'now' | 'advance'>;
+
+const createBurstIndex = (): BurstIndexType => {
+	const {config, cleanup} = createFixtureConfig('simple-project');
+	const database = openDatabase(config);
+	const {clock, now, advance} = createRefreshClock();
+	const extraction = new EventTarget();
+	const events: {event: string; fields: Readonly<Record<string, unknown>> | undefined}[] = [];
+	let buildCalls = 0;
+	let holdExtraction = false;
+	const extractor: ExtractorType = {
+		...typeScriptExtractor,
+		createWatchPlan: () =>
+			defineAdapterWatchPlan({
+				adapterId: typeScriptExtractor.id,
+				adapterVersion: typeScriptExtractor.version,
+				knownSourceFiles: ['src/models.ts'],
+				inputFiles: [],
+				scopes: [{candidateRoots: [''], includeRules: [{kind: 'glob', pattern: '**/*'}], excludeRules: [], sourceRules: [{kind: 'suffix', suffix: '.ts'}]}],
+			}),
+		build: async (scoped, scan, cache) => {
+			buildCalls += 1;
+			const facts = buildTypeScriptFacts(scoped, scan, cache);
+
+			if (holdExtraction) {
+				holdExtraction = false;
+				await once(extraction, 'release');
+			}
+
+			// Exercise the scanner safeguard independently of the extractor's validator.
+			return {...facts, validate: vi.fn<() => void>()};
+		},
+	};
+	const index = createCodeIndex(config, database, silentLogger, {
+		extractor,
+		adapters: [extractor],
+		analytics: recordingAnalytics(events),
+		clock,
+		debounceMs: 100,
+	});
+	const sourcePath = join(config.rootDir, 'src', 'models.ts');
+	const startWatcher = (): ((symbol: string, write: boolean) => void) => {
+		vi.mocked(watch).mockClear();
+		index.start();
+		const result = vi.mocked(watch).mock.results.at(0);
+
+		if (result?.type !== 'return') {
+			throw new Error('Expected one watcher');
+		}
+
+		const watcher = result.value;
+		watcher.emit('ready');
+		return (symbol, write): void => {
+			if (write) {
+				appendFileSync(sourcePath, `\nexport const ${symbol} = 1;\n`);
+			}
+
+			watcher.emit('all', 'change', sourcePath);
+		};
+	};
+
+	return {
+		index,
+		now,
+		advance,
+		startWatcher,
+		holdNextExtraction: (): void => {
+			holdExtraction = true;
+		},
+		releaseExtraction: (): void => {
+			extraction.dispatchEvent(new Event('release'));
+		},
+		buildCalls: (): number => buildCalls,
+		eventCount: (event: string): number => events.filter((entry) => entry.event === event).length,
+		clearEvents: (): void => {
+			events.length = 0;
+		},
+		cleanup,
+	};
+};
+
+describe('watcher bursts during extraction', () => {
+	it.each([
+		{editsSource: false, outcome: 'published', extractions: 1, superseded: 0},
+		{editsSource: true, outcome: 'superseded', extractions: 2, superseded: 1},
+	])('settles as $outcome and catches up after the final hint', async ({editsSource, outcome, extractions, superseded}) => {
+		const {index, now, advance, startWatcher, holdNextExtraction, releaseExtraction, buildCalls, eventCount, clearEvents, cleanup} = createBurstIndex();
+
+		try {
+			const baseline = await index.ensureReady();
+			const edit = startWatcher();
+			await flushRefresh();
+			await advance(100);
+			clearEvents();
+			const baselineCalls = buildCalls();
+
+			holdNextExtraction();
+			edit('burstStart', true);
+			await advance(100);
+			expect(buildCalls() - baselineCalls).toBe(1);
+
+			edit('burstMiddle', editsSource);
+			// A burst longer than the debounce still produces one follow-up.
+			await advance(200);
+			edit('burstFinal', editsSource);
+			const finalEditAt = now();
+			expect(eventCount('refresh_started')).toBe(1);
+			releaseExtraction();
+			await flushRefresh();
+
+			expect(index.getStatus().revision).toBe(baseline.revision + (outcome === 'published' ? 1 : 0));
+			expect(index.getFreshness()).toMatchObject({state: 'updating', dirtyFileCount: 1});
+			expect(() => index.readSymbol({query: 'formatUser', contextLines: 0})).toThrow(expect.objectContaining({code: 'stale_file'}));
+			await advance(99);
+			expect(index.getFreshness().state).toBe('updating');
+			await advance(1);
+			expect(index.getFreshness().state).toBe('current');
+			expect(now() - finalEditAt).toBe(100);
+			expect(index.getStatus().revision).toBe(baseline.revision + 1);
+			expect(index.readSymbol({query: editsSource ? 'burstFinal' : 'burstStart', contextLines: 0}).kind).toBe('text');
+			expect(buildCalls() - baselineCalls).toBe(extractions);
+			expect(eventCount('refresh_superseded')).toBe(superseded);
+			expect(eventCount('refresh_started')).toBe(2);
+			expect(vi.mocked(watch).mock.calls.map(([target]) => target)).toStrictEqual([index.getStatus().scope.root]);
+		} finally {
+			releaseExtraction();
+			await index.close();
+			cleanup();
 		}
 	});
 });

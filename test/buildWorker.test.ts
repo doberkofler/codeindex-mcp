@@ -86,12 +86,15 @@ describe('build worker progress', () => {
 describe('build worker payload', () => {
 	it('accepts the complete build payload', () => {
 		expect(isBuildWorkerData(validPayload())).toBe(true);
+		expect(isBuildWorkerData({...validPayload(), changes: [{adapterId: 'typescript', counter: createCancellationBuffer()}]})).toBe(true);
 	});
 
 	it('rejects every incomplete payload shape', () => {
 		for (const payload of invalidPayloads()) {
 			expect(isBuildWorkerData(payload)).toBe(false);
 		}
+
+		expect(isBuildWorkerData({...validPayload(), changes: [{adapterId: 'typescript', counter: new SharedArrayBuffer(0)}]})).toBe(false);
 	});
 
 	it('reports build failures as a bounded structured envelope', async () => {

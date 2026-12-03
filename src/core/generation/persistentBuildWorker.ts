@@ -2,6 +2,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {Worker} from 'node:worker_threads';
 import {type ResolvedAdapterDescriptorType} from '../../adapters/loader.ts';
 import {type ConfigType} from '../config/config.ts';
+import {type RefreshChangesType} from '../freshness/refreshChanges.ts';
 import {type DatabaseOpenContextType} from '../storage/database.ts';
 import {BuildFailureEnvelopeError, buildFailureFromWorkerPayload, buildFailureOf, type BuildFailureType} from './buildFailure.ts';
 import {buildWorkerRunResultFromMessage} from './buildWorkerClient.ts';
@@ -56,6 +57,7 @@ export type PersistentBuildWorkerInputType = Readonly<{
 	ownerId: string;
 	startedAtEpoch: number;
 	signal?: AbortSignal | undefined;
+	changes?: RefreshChangesType | undefined;
 	onProgress?: ((progress: BuildProgressType) => void) | undefined;
 }>;
 
@@ -162,6 +164,7 @@ export class PersistentBuildWorker {
 				force: input.force,
 				ownerId: input.ownerId,
 				cancellationBuffer,
+				changes: input.changes,
 				startedAtEpoch: input.startedAtEpoch,
 				debug: this.#options.debug,
 				databaseContext: this.#options.databaseContext,

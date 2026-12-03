@@ -61,17 +61,11 @@ const suppliedScanPlans = (input: BuildPreparationInputType, targets: readonly A
 	return input.scans;
 };
 
-const scanPlansOf = async (
-	input: BuildPreparationInputType,
+export const scanPlansOf = async (
+	input: Pick<BuildPreparationInputType, 'config' | 'database' | 'executionContext' | 'onProgress'>,
 	targets: readonly AdapterTargetType[],
 	published: GenerationRowType | null,
 ): Promise<readonly AdapterScanPlanType[]> => {
-	const supplied = suppliedScanPlans(input, targets);
-
-	if (supplied !== null) {
-		return supplied;
-	}
-
 	const plans: AdapterScanPlanType[] = [];
 
 	for (const target of targets) {
@@ -149,7 +143,8 @@ export const prepareBuild = async (input: BuildPreparationInputType): Promise<Pr
 	const targets = adapterTargets(input.config, input.adapters, input.extractor);
 	const selectedTargets =
 		input.adapterIds === undefined || input.adapterIds === null ? targets : targets.filter((target) => input.adapterIds?.includes(target.adapter.id) === true);
-	const scans = await scanPlansOf(input, selectedTargets.length === 0 ? targets : selectedTargets, published);
+	const scanTargets = selectedTargets.length === 0 ? targets : selectedTargets;
+	const scans = suppliedScanPlans(input, scanTargets) ?? (await scanPlansOf(input, scanTargets, published));
 	assertSharedPaths(scans);
 
 	const previousAdapters = published === null ? [] : input.database.getGenerationAdapters(published.id);

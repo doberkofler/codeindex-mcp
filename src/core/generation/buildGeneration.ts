@@ -3,6 +3,7 @@ import {type ExtractorType} from '../../adapters/types.ts';
 import {type AdapterExecutionContextType} from '@codeindex/adapter-sdk';
 import {type AdapterSetType} from '../../adapters/loader.ts';
 import {type ConfigType} from '../config/config.ts';
+import {type RefreshChangesType} from '../freshness/refreshChanges.ts';
 import {debugFor} from '../logging/debug.ts';
 import {type LoggerType} from '../logging/logger.ts';
 import {
@@ -16,6 +17,7 @@ import {
 import {type AdapterCommitCountsType, type IndexDatabase} from '../storage/database.ts';
 import {adapterActivityOf, createReport, durationOf} from './buildReport.ts';
 import {type createExtractorCache} from './buildArtifacts.ts';
+import {validateBuildChanges} from './buildChangeValidation.ts';
 import {runAdapterStageAsync, runBuildStage} from './buildFailure.ts';
 import {hashEntriesOf, plansMatchPrevious, preservedHashEntries} from './buildHashes.ts';
 import {failedBuild, reusedReport, supersededReport} from './buildReports.ts';
@@ -62,6 +64,8 @@ type BuildInputType = Readonly<{
 	 * before publication, where discarding the candidate is still safe.
 	 */
 	isCancelled?: (() => boolean) | undefined;
+	/** Watcher hints received since the coordinator captured this attempt. */
+	changes?: RefreshChangesType | undefined;
 	/** Shared-memory-backed context passed to official adapter work. */
 	executionContext?: AdapterExecutionContextType | undefined;
 	/** Receives serializable scan plans for worker watch-plan updates. */
@@ -84,6 +88,7 @@ type CommitContextType = Readonly<{
 	extractorOverride: ExtractorType | undefined;
 	ownerId: string | undefined;
 	isCancelled: (() => boolean) | undefined;
+	changes: RefreshChangesType | undefined;
 	executionContext: AdapterExecutionContextType | undefined;
 	onProgress: ((progress: BuildProgressType) => void) | undefined;
 }>;
@@ -296,6 +301,7 @@ const commitAdapters = async (context: CommitContextType): Promise<BuildReportTy
 		...preserved,
 	]);
 
+	const validatePublication = await validateBuildChanges(context, adapters);
 	const persistenceStartedAt = performance.now();
 	context.onProgress?.({phase: 'publishing', adapterId: null});
 	const commit = context.database.commitAdapters({
@@ -307,6 +313,7 @@ const commitAdapters = async (context: CommitContextType): Promise<BuildReportTy
 		startedAt: context.startedAtIso,
 		...(context.ownerId === undefined ? {} : {ownerId: context.ownerId}),
 		...(context.isCancelled === undefined ? {} : {isCancelled: context.isCancelled}),
+		validatePublication,
 	});
 	const persistence = completePersistence({
 		database: context.database,
@@ -367,14 +374,29 @@ const prepareBuildOrCancel = async (
 const publishPreparedBuild = async (
 	input: BuildInputType,
 	prepared: PreparedBuildType,
-	hashes: Readonly<{sourceHash: string; configHash: string; inputHash: string}>,
+	candidate: Readonly<{
+		hashes: Readonly<{sourceHash: string; configHash: string; inputHash: string}>;
+		reusable: GenerationRowType | null;
+	}>,
 	startedAt: number,
 ): Promise<BuildReportType> => {
 	const {published, scans, targets} = prepared;
+	const {hashes, reusable} = candidate;
 	let generationId = '';
 	let mode: 'insert' | 'revise' = 'revise';
 
 	try {
+		if (reusable !== null) {
+			if (input.changes !== undefined) {
+				const validatePublication = await validateBuildChanges({...input, changes: input.changes, plans: scans, targets, published});
+				validatePublication();
+			}
+
+			const report = reusedReport(reusable, startedAt);
+			input.logger.info('index_reused', {generationId: reusable.id, revision: reusable.revision, durationMs: report.durationMs});
+			return report;
+		}
+
 		const begun = runBuildStage('persistence', () => beginGeneration(input, published, hashes));
 		({generationId, mode} = begun);
 		return await commitAdapters({
@@ -392,6 +414,7 @@ const publishPreparedBuild = async (
 			extractorOverride: input.extractor,
 			ownerId: input.ownerId,
 			isCancelled: input.isCancelled,
+			changes: input.changes,
 			executionContext: input.executionContext,
 			onProgress: input.onProgress,
 		});
@@ -423,17 +446,12 @@ const buildPrepared = async (input: BuildInputType, prepared: PreparedBuildType,
 		reusable: reusable?.id ?? null,
 	});
 
-	if (reusable !== null && reusableMatches({reusable, published, scans, previousAdapters, targets, fullScope, database: input.database})) {
-		const report = reusedReport(reusable, startedAt);
-		input.logger.info('index_reused', {generationId: reusable.id, revision: reusable.revision, durationMs: report.durationMs});
-		return report;
-	}
-
 	if (input.isCancelled?.() === true) {
 		return cancellationReport(input, published, published?.id ?? '', startedAt);
 	}
 
-	const report = await publishPreparedBuild(input, prepared, hashes, startedAt);
+	const matching = reusableMatches({reusable, published, scans, previousAdapters, targets, fullScope, database: input.database});
+	const report = await publishPreparedBuild(input, prepared, {hashes, reusable: matching ? reusable : null}, startedAt);
 	return report;
 };
 

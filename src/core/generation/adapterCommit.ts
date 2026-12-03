@@ -35,6 +35,12 @@ type AdapterCommitInputType = Readonly<{
 
 type AdapterCommitBaseType = Omit<AdapterCommitType, 'counts' | 'facts' | 'dependencies' | 'diagnostics'>;
 
+export type AdapterContributionType = AdapterCommitType &
+	Readonly<{
+		/** Matching scans cannot prove which inputs were read while building these facts. */
+		requiresStableInputs?: boolean;
+	}>;
+
 const finalizePublication = (
 	facts: ExtractorBuildType,
 	extractorId: string | null,
@@ -160,7 +166,7 @@ const reusableCommitOf = async (
 		scoped: ConfigType;
 		cache: ReturnType<typeof createExtractorCache>;
 	}>,
-): Promise<AdapterCommitType | null> => {
+): Promise<AdapterContributionType | null> => {
 	const {input, scan, base, scoped, cache} = context;
 	if (
 		input.force === true ||
@@ -181,7 +187,7 @@ const reusableCommitOf = async (
 
 	input.executionContext?.throwIfCancellationRequested();
 	input.persist(cache);
-	return {...base, counts: previousCountsOf(input.previous)};
+	return {...base, counts: previousCountsOf(input.previous), requiresStableInputs: true};
 };
 
 /**
@@ -194,7 +200,7 @@ const reusableCommitOf = async (
  * @param input - Plan, target, previous row, configuration, and persist callback.
  * @returns The adapter contribution.
  */
-export const adapterCommitOf = async (input: AdapterCommitInputType): Promise<AdapterCommitType> => {
+export const adapterCommitOf = async (input: AdapterCommitInputType): Promise<AdapterContributionType> => {
 	const {plan, target} = input;
 	const adapterVersion = target.extractor.version;
 	const provenance = {
@@ -253,6 +259,7 @@ export const adapterCommitOf = async (input: AdapterCommitInputType): Promise<Ad
 	return {
 		...base,
 		sourceHash: computeSourceHash(extracted.files),
+		requiresStableInputs: extracted.validate === undefined,
 		files: extracted.files,
 		stages: {scanMs: scan.scanMs, compilerMs: extracted.compilerMs, extractionMs: extracted.extractionMs},
 		counts: ZERO_COUNTS,
