@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.0](https://github.com/doberkofler/codeindex-mcp/compare/v0.24.0...v0.25.0) (2026-12-03)
+
+### Added
+
+* **mcp:** advertise CLI help and web console ([ce0059f](https://github.com/doberkofler/codeindex-mcp/commit/ce0059f046965475c0cf69a0520dd6253487e0b9))
+
+### Fixed
+
+* **console:** show index update progress ([ef656d5](https://github.com/doberkofler/codeindex-mcp/commit/ef656d5c316ffc17c85d872d0ff387fc3af8df68))
+
 ## [0.24.0](https://github.com/doberkofler/codeindex-mcp/compare/v0.23.0...v0.24.0) (2026-12-03)
 
 ### Fixed
