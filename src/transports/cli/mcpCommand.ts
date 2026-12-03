@@ -140,8 +140,6 @@ const configPathOf = (input: InputType): string => {
 	return resolve(root, ...DEFAULT_CONFIG_PATH);
 };
 
-const serverDirectoryOf = (root: string): string => resolve(root);
-
 const commandPathOf = (root: string, mcpPath: string): string => relative(resolve(root), resolve(mcpPath)).split(sep).join('/');
 
 const relativeInsideRoot = (root: string, filePath: string, option: string): string => {
@@ -344,12 +342,11 @@ type ActionOutcomeType = Readonly<{
 
 const applyAction = (
 	action: InputType['action'],
-	input: InputType,
 	configPath: string,
+	server: Readonly<{command: readonly string[]; directory: string}>,
 	options: Pick<CliOptionsType, 'legacy' | 'migrateLegacy'>,
 ): ActionOutcomeType => {
-	const command = serverCommandOf(input.root, input.mcpPath, codeIndexConfigPathOf(input.root, input.codeIndexConfig));
-	const directory = serverDirectoryOf(input.root);
+	const {command, directory} = server;
 
 	if (action === 'install') {
 		const result = install(configPath, command, directory, options.migrateLegacy);
@@ -357,6 +354,15 @@ const applyAction = (
 	}
 
 	return uninstall(configPath, command, options.legacy);
+};
+
+const installHint = (directory: string, codeIndexConfig: string | undefined): string => {
+	const powershell = process.platform === 'win32';
+	const configArgument = codeIndexConfig === undefined ? '' : ` --config='${codeIndexConfig.replaceAll("'", powershell ? "''" : String.raw`'\''`)}'`;
+	return `OpenCode help: /${SERVER_NAME}:help
+From the registered project directory (${directory})${powershell ? ' in PowerShell' : ''}:
+  CLI help: codeindex-cli --help
+  Open web console: codeindex-console --open${configArgument}`;
 };
 
 const removalMessage = (removedCanonical: boolean, removedLegacy: readonly string[], relativePath: string): string => {
@@ -412,8 +418,11 @@ export const runMcpCommand = (argv: readonly string[], io: McpCommandIoType, opt
 			mcpPath: cliMcpPath === undefined ? options.mcpPath : resolve(root, cliMcpPath),
 		});
 		const configPath = configPathOf(input);
-		const relativePath = relative(resolve(input.root), configPath).split(sep).join('/');
-		const outcome = applyAction(action, input, configPath, {legacy, migrateLegacy});
+		const directory = resolve(input.root);
+		const relativePath = relative(directory, configPath).split(sep).join('/');
+		const codeIndexConfig = codeIndexConfigPathOf(directory, input.codeIndexConfig);
+		const command = serverCommandOf(directory, input.mcpPath, codeIndexConfig);
+		const outcome = applyAction(action, configPath, {command, directory}, {legacy, migrateLegacy});
 
 		if (outcome.changed) {
 			mkdirSync(dirname(configPath), {recursive: true});
@@ -436,6 +445,9 @@ export const runMcpCommand = (argv: readonly string[], io: McpCommandIoType, opt
 			);
 		} else {
 			io.stdout(message);
+			if (action === 'install') {
+				io.stdout(installHint(directory, codeIndexConfig));
+			}
 		}
 
 		return 0;

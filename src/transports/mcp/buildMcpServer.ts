@@ -35,6 +35,9 @@ import {
 
 const debug = debugFor('mcp');
 
+const OPERATIONAL_HELP =
+	'`codeindex-cli --help` lists CLI commands and options. To open the local web console, run `codeindex-console --open` from the configured MCP server `cwd`, with the same `--config` if specified and any CodeIndex environment overrides used by the server.';
+
 const SERVER_INSTRUCTIONS = `For code navigation in this workspace, use the code index before broad grep or whole-file reads.
 Use find_symbol to locate a declaration by name, outline to inspect a known file, find_references to find consumers, find_dependencies to find external dependency usage, and read_symbol to read the smallest useful source range. Use symbol_at to resolve a source position to its innermost stored declaration.
 For "where is name X used?", call find_references once with query; it resolves the name and defaults to file groups. A current, untruncated file result is the complete path set for the selected partition: report it and stop. Use symbolId only when an opaque identifier is already available. A single-symbol partition and an external alias group are different scopes, not complements; never add them or present one as the remainder of the other.
@@ -47,7 +50,8 @@ Paginated limits are upper bounds; follow nextCursor whenever truncated is true.
 index_status defaults to a bounded summary; pass detail full only when build statistics, hashes, stages, the lease, or exclusions are required.
 Fall back to normal repository tools when the index reports stale data, incomplete scope, an unknown symbol, or no match.
 Only pass context when it is listed in index_status.scope.contexts. Call index_status before filtering by an unfamiliar context; otherwise omit the filter.
-The index covers the sources selected by the configured adapter projects. Results list the project contexts that produced each fact and the owning adapter; pass context to find_symbol, find_references, or find_dependencies to restrict results, and pass adapter to narrow every read tool to one configured adapter. A bare context name that exists under more than one adapter requires both adapter and context. Unconfigured projects and other languages are outside its scope.`;
+The index covers the sources selected by the configured adapter projects. Results list the project contexts that produced each fact and the owning adapter; pass context to find_symbol, find_references, or find_dependencies to restrict results, and pass adapter to narrow every read tool to one configured adapter. A bare context name that exists under more than one adapter requires both adapter and context. Unconfigured projects and other languages are outside its scope.
+When the user asks about CodeIndex CLI options or the web console, give the relevant guidance: ${OPERATIONAL_HELP}`;
 
 type ToolRegistrationType = Readonly<{
 	name: string;
@@ -318,7 +322,7 @@ const registerTools = (server: McpServer, input: ServerInputType): void => {
 };
 
 /**
- * Builds the local stdio MCP server that exposes the seven read-only index tools.
+ * Builds the local stdio MCP server with read-only index tools and an operational help prompt.
  *
  * The adapter validates transport input, calls one `CodeIndex` method, and
  * translates the result. It deliberately contains no SQL or compiler behavior.
@@ -332,6 +336,14 @@ export const buildMcpServer = (input: ServerInputType): McpServer => {
 
 	debug('mcp server built', {name: PROGRAM_NAME, version: PROGRAM_VERSION, maxResultBytes: input.maxResultBytes});
 	registerTools(server, input);
+	server.registerPrompt('help', {title: 'CodeIndex help', description: 'Show CodeIndex CLI options and how to open the web console.'}, () => ({
+		messages: [
+			{
+				role: 'user',
+				content: {type: 'text', text: `How do I find CodeIndex CLI options and open the web console? Show me the terminal commands. ${OPERATIONAL_HELP}`},
+			},
+		],
+	}));
 
 	return server;
 };

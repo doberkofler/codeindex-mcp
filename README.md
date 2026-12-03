@@ -275,6 +275,13 @@ them for this configuration.
 `--config` on the `mcp` subcommand selects the OpenCode configuration to edit;
 `--codeindex-config` selects the configuration passed to CodeIndex.
 
+In OpenCode, use `/codeindex:help` to learn about CLI options and how to open the
+web console. The installer prints terminal commands for the registered project
+directory and CodeIndex configuration. If the binaries are installed only in the
+project, run them through your package manager (e.g. `pnpm exec codeindex-cli --help`).
+If you set CodeIndex environment overrides in the OpenCode server entry, apply
+those same overrides in your terminal.
+
 ### Other MCP clients
 
 Configure a local stdio server whose working directory is the indexed workspace:

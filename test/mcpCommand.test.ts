@@ -120,6 +120,7 @@ describe('mcp command', () => {
 			codeindex: {type: 'local', command: ['node', 'tools/code_index/dist/mcp.mjs'], cwd: root, pool: true},
 		});
 		expect(captured.stdout.join('\n')).toContain('Installed codeindex MCP server');
+		expect(captured.stdout.join('\n')).toMatch(/CLI help: codeindex-cli --help\n {2}Open web console: codeindex-console --open$/u);
 	});
 
 	it.each([
@@ -181,7 +182,7 @@ describe('mcp command', () => {
 
 		const second = createIo();
 		expect(runMcpCommand(['uninstall', '--root', root], second.io, {mcpPath})).toBe(0);
-		expect(second.stdout.join('\n')).toContain('is not configured');
+		expect(second.stdout).toStrictEqual(['codeindex MCP server is not configured in .opencode/opencode.jsonc']);
 	});
 
 	it('installs a workspace-independent cwd for nested sessions', () => {
@@ -249,21 +250,26 @@ describe('mcp command path handling', () => {
 
 	it('passes a CodeIndex configuration to the installed server', () => {
 		const {root, mcpPath} = fixture();
-		writeFileSync(path.join(root, 'tools', 'code_index', 'codeindex.config.json'), '{"extractor": {}}\n');
+		const codeIndexConfig = "tools/code_index/team's $config.json";
+		writeFileSync(path.join(root, codeIndexConfig), '{"extractor": {}}\n');
 		const captured = createIo();
 
-		expect(runMcpCommand(['install', '--root', root, '--codeindex-config', 'tools/code_index/codeindex.config.json'], captured.io, {mcpPath})).toBe(0);
+		expect(runMcpCommand(['install', '--root', root, '--codeindex-config', codeIndexConfig], captured.io, {mcpPath})).toBe(0);
 		expect(captured.stderr).toStrictEqual([]);
 
 		const config = parseConfig(readFileSync(path.join(root, '.opencode', 'opencode.jsonc'), 'utf8'));
 		expect(serverOf(config)).toStrictEqual({
 			codeindex: {
 				type: 'local',
-				command: ['node', 'tools/code_index/dist/mcp.mjs', '--config', 'tools/code_index/codeindex.config.json'],
+				command: ['node', 'tools/code_index/dist/mcp.mjs', '--config', codeIndexConfig],
 				cwd: root,
 				pool: true,
 			},
 		});
+		const configArgument = process.platform === 'win32' ? "'tools/code_index/team''s $config.json'" : String.raw`'tools/code_index/team'\''s $config.json'`;
+		const output = captured.stdout.join('\n');
+		expect(output).toContain(`From the registered project directory (${root})`);
+		expect(output).toContain(`Open web console: codeindex-console --open --config=${configArgument}`);
 	});
 
 	it('registers one canonical key for a multi-adapter configuration', () => {

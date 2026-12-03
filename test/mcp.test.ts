@@ -56,6 +56,26 @@ const failureOf = (code: ErrorCodeType): Error => {
 	return code === 'internal_error' ? new Error('secret stack trace') : new CodeIndexError(code, `Failure ${code}`);
 };
 
+describe('MCP help', () => {
+	it('publishes the operational help prompt with no required arguments', async () => {
+		const {client, close} = await openServer({index: createFakeIndex(), maxResultBytes: 32_768});
+
+		try {
+			const {prompts} = await client.listPrompts();
+			expect(prompts).toMatchObject([{name: 'help', title: 'CodeIndex help', description: 'Show CodeIndex CLI options and how to open the web console.'}]);
+
+			const {messages} = await client.getPrompt({name: 'help'});
+			expect(messages).toMatchObject([{role: 'user', content: {type: 'text'}}]);
+			const message = messages.at(0)?.content;
+			const text = message?.type === 'text' ? message.text : '';
+			expect(text).toContain('`codeindex-cli --help`');
+			expect(text).toContain('`codeindex-console --open`');
+		} finally {
+			await close();
+		}
+	});
+});
+
 describe('MCP tool surface', () => {
 	let connection: ConnectionType | undefined;
 
@@ -125,6 +145,8 @@ describe('MCP tool surface', () => {
 		expect(instructions).toContain('index_status defaults to a bounded summary');
 		expect(instructions).toContain('Only pass context when it is listed in index_status.scope.contexts');
 		expect(instructions).toContain('Call index_status before filtering by an unfamiliar context; otherwise omit the filter');
+		expect(instructions).toContain('`codeindex-cli --help`');
+		expect(instructions).toContain('`codeindex-console --open`');
 		expect(instructions).toContain('TypeScript / JavaScript extractor');
 		expect(instructions).not.toContain('Oracle extractor');
 		expect(instructions).not.toContain('.pks');
