@@ -5,7 +5,9 @@ import {debugFor} from '../logging/debug.ts';
 import {pruneDeadArtifacts} from './databaseContent.ts';
 import {ensureIdentity, ensureMetadata, type DatabaseOpenContextType} from './databaseIdentity.ts';
 import {verifyDatabaseIntegrity, verifyDatabaseQuickCheck} from './databaseIntegrity.ts';
+import {readPublishedGeneration} from './databaseRead.ts';
 import {asString} from './databaseRows.ts';
+import {IndexReader, readSnapshot} from './databaseSnapshot.ts';
 import {ensureStatistics} from './databaseStatistics.ts';
 import {applyWalPolicy, checkpointWal} from './databaseWal.ts';
 import {registerProcessOwner, type ProcessOwnerType} from './processOwnership.ts';
@@ -250,14 +252,7 @@ export const openIndexStorage = (
 		}
 	});
 
-/**
- * Opens one query-only connection after the execution worker initialized storage.
- *
- * @param databasePath - Existing SQLite index path.
- * @param rootDir - Canonical workspace root requesting the database.
- * @returns A read-only connection to the current schema.
- */
-export const openReadOnlyDatabaseConnection = (databasePath: string, rootDir?: string): DatabaseSync => {
+const openReadOnlyDatabaseConnection = (databasePath: string, rootDir?: string): Readonly<{reader: DatabaseSync; hasPublication: boolean}> => {
 	if (databasePath === ':memory:') {
 		throw new Error('A read-only index requires a file-backed database');
 	}
@@ -267,18 +262,35 @@ export const openReadOnlyDatabaseConnection = (databasePath: string, rootDir?: s
 
 	try {
 		reader.exec('pragma busy_timeout = 5000');
-		const version = reader.prepare("select value from metadata where key = 'schema_version'").get();
+		const hasPublication = readSnapshot(reader, null, () => {
+			// Pin the snapshot before preparing a statement that loads the schema and its planner statistics.
+			reader.exec('pragma main.schema_version');
+			const version = reader.prepare("select value from metadata where key = 'schema_version'").get();
 
-		if (version === undefined || asString(version, 'value') !== SCHEMA_VERSION) {
-			throw new Error(`Unsupported index schema version; expected ${SCHEMA_VERSION}`);
-		}
+			if (version === undefined || asString(version, 'value') !== SCHEMA_VERSION) {
+				throw new Error(`Unsupported index schema version; expected ${SCHEMA_VERSION}`);
+			}
 
+			return readPublishedGeneration(reader) !== null;
+		});
 		reader.exec('pragma foreign_keys = on');
 		reader.exec('pragma mmap_size = 1073741824');
 		reader.exec('pragma cache_size = -32768');
-		return reader;
+		return {reader, hasPublication};
 	} catch (error) {
 		reader.close();
 		throw error;
 	}
+};
+
+/**
+ * Opens a query-only reader after the execution worker initialized storage.
+ *
+ * @param databasePath - Existing SQLite index path.
+ * @param rootDir - Canonical workspace root requesting the database.
+ * @returns A reader that refreshes its connection if opened before publication.
+ */
+export const openReadOnlyIndexReader = (databasePath: string, rootDir?: string): IndexReader => {
+	const {reader, hasPublication} = openReadOnlyDatabaseConnection(databasePath, rootDir);
+	return new IndexReader(reader, hasPublication ? null : (): DatabaseSync => openReadOnlyDatabaseConnection(databasePath, rootDir).reader);
 };

@@ -46,7 +46,7 @@ import {
 import {publishNewGeneration} from './databasePublish.ts';
 import {readWorkingCopy, type DatabaseOpenContextType} from './databaseIdentity.ts';
 import {acquireLease, readLease, releaseLease, renewLease} from './databaseLease.ts';
-import {explainQueryPlan, openIndexStorage, openReadOnlyDatabaseConnection, prepareBuildStorage} from './databaseOpen.ts';
+import {explainQueryPlan, openIndexStorage, openReadOnlyIndexReader, prepareBuildStorage} from './databaseOpen.ts';
 import {checkpointWal, checkpointWalSafely, type WalCheckpointType} from './databaseWal.ts';
 import {type ProcessOwnerType} from './processOwnership.ts';
 import {findReusableGeneration as findStoredReusableGeneration, readGeneration, readGenerationAdapters, readPublishedGeneration} from './databaseRead.ts';
@@ -84,7 +84,7 @@ import {
 	symbolSummaryById,
 	symbolsAtPosition,
 } from './databasePublicationQueries.ts';
-import {readSnapshot} from './databaseSnapshot.ts';
+import {IndexReader} from './databaseSnapshot.ts';
 import {runSqliteOperation} from './sqliteFailure.ts';
 
 const debug = debugFor('database');
@@ -101,17 +101,20 @@ export {BUILD_LEASE_TTL_MS} from './databaseLease.ts';
 export type {WalCheckpointType} from './databaseWal.ts';
 
 export class IndexDatabase {
-	readonly #reader: DatabaseSync;
+	readonly #indexReader: IndexReader;
 	readonly #writer: DatabaseSync | null;
 	readonly #projectId: string;
 	readonly #owner: ProcessOwnerType | null;
 	readonly #context: DatabaseOpenContextType;
-	private constructor(reader: DatabaseSync, writer: DatabaseSync | null, context: DatabaseOpenContextType, owner: ProcessOwnerType | null) {
-		this.#reader = reader;
+	private constructor(reader: IndexReader, writer: DatabaseSync | null, context: DatabaseOpenContextType, owner: ProcessOwnerType | null) {
+		this.#indexReader = reader;
 		this.#writer = writer;
 		this.#projectId = context.projectId ?? 'default';
 		this.#owner = owner;
 		this.#context = context;
+	}
+	get #reader(): DatabaseSync {
+		return this.#indexReader.connection;
 	}
 	/** Opens an index, recreating an incompatible cache.
 	 * @param databasePath - SQLite file path, or `:memory:` for one connection.
@@ -120,7 +123,7 @@ export class IndexDatabase {
 	 */
 	public static open(databasePath: string, context: DatabaseOpenContextType = {}): IndexDatabase {
 		const {reader, writer, owner} = openIndexStorage(databasePath, context);
-		return new IndexDatabase(reader, writer, context, owner);
+		return new IndexDatabase(new IndexReader(reader), writer, context, owner);
 	}
 	/**
 	 * Opens a build contender without running write-side housekeeping on current storage.
@@ -131,7 +134,7 @@ export class IndexDatabase {
 	 */
 	public static openForBuild(databasePath: string, context: DatabaseOpenContextType, quickCheck = false): IndexDatabase {
 		const {reader, writer, owner} = openIndexStorage(databasePath, context, {quickCheck});
-		return new IndexDatabase(reader, writer, context, owner);
+		return new IndexDatabase(new IndexReader(reader), writer, context, owner);
 	}
 	/** Runs steady-state housekeeping after the caller has acquired the build lease. */
 	public prepareBuildStorage(): void {
@@ -143,8 +146,7 @@ export class IndexDatabase {
 	 * @returns Query-only database facade.
 	 */
 	public static openReadOnly(databasePath: string, context: DatabaseOpenContextType = {}): IndexDatabase {
-		const reader = openReadOnlyDatabaseConnection(databasePath, context.rootDir);
-		return new IndexDatabase(reader, null, context, null);
+		return new IndexDatabase(openReadOnlyIndexReader(databasePath, context.rootDir), null, context, null);
 	}
 	#writeConnection(): DatabaseSync {
 		if (this.#writer === null) {
@@ -330,7 +332,7 @@ export class IndexDatabase {
 	 * @returns The action's value.
 	 */
 	public readSnapshot<ValueType>(action: () => ValueType): ValueType {
-		return readSnapshot(this.#reader, this.#writer, action);
+		return this.#indexReader.snapshot(this.#writer, action);
 	}
 	public listBuildStats(generationId: string): readonly BuildStatType[] {
 		return readBuildStats(this.#reader, generationId);
