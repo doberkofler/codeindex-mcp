@@ -1,27 +1,24 @@
 import {createHash} from 'node:crypto';
 import {type DatabaseSync} from 'node:sqlite';
 import {createFactId} from '@codeindex/adapter-sdk/facts';
-import {prepareDefinitionSiteStage, prepareOccurrenceContextStage, publishDefinitionSiteStage, publishOccurrenceContextStage} from './databaseFactStages.ts';
+import {
+	prepareDefinitionSiteStage,
+	prepareOccurrenceContextStage,
+	publishDefinitionSiteStage,
+	publishOccurrenceContextStage,
+	resolveSymbolParents,
+} from './databaseFactStages.ts';
 import {buildStatsOf} from './databaseFactStats.ts';
 import {adapterIdOf, type GenerationFactsInputType} from './databaseFactTypes.ts';
 
 export type CellType = string | number | null;
 
-export type RowVisitorType = (ownerPath: string, values: readonly CellType[]) => void;
+export type RowVisitorType = (ownerPath: string, values: readonly CellType[], cascadePath?: string) => void;
 
 export type DigestAccumulatorType = Readonly<{
-	add: (ownerPath: string, values: readonly CellType[]) => void;
+	add: (ownerPath: string, table: string, values: readonly CellType[]) => void;
 	digests: () => ReadonlyMap<string, string>;
 }>;
-
-const appendRow = (hash: ReturnType<typeof createHash>, values: readonly CellType[]): void => {
-	for (const value of values) {
-		hash.update(value === null ? '\u0000\u0002' : String(value));
-		hash.update('\u0000\u0001');
-	}
-
-	hash.update('\u0000\u0003');
-};
 
 export const createDigestAccumulator = (paths: readonly string[]): DigestAccumulatorType => {
 	const hashes = new Map<string, ReturnType<typeof createHash>>();
@@ -31,7 +28,7 @@ export const createDigestAccumulator = (paths: readonly string[]): DigestAccumul
 	}
 
 	return {
-		add: (ownerPath, values): void => {
+		add: (ownerPath, table, values): void => {
 			let hash = hashes.get(ownerPath);
 
 			if (hash === undefined) {
@@ -39,15 +36,14 @@ export const createDigestAccumulator = (paths: readonly string[]): DigestAccumul
 				hashes.set(ownerPath, hash);
 			}
 
-			appendRow(hash, values);
+			// JSON arrays are self-delimiting and distinguish null, strings, and numbers.
+			hash.update(`${table}${JSON.stringify(values)}`);
 		},
 		digests: (): ReadonlyMap<string, string> => new Map([...hashes].map(([path, hash]) => [path, hash.digest('hex')])),
 	};
 };
 
-export const ownerPathsOf = (
-	input: GenerationFactsInputType,
-): Readonly<{symbolPath: ReadonlyMap<string, string>; bindingPath: ReadonlyMap<string, string>}> => {
+const ownerPathsOf = (input: GenerationFactsInputType): Readonly<{symbolPath: ReadonlyMap<string, string>; bindingPath: ReadonlyMap<string, string>}> => {
 	const symbolPath = new Map<string, string>();
 
 	for (const symbol of input.facts.symbols) {
@@ -157,14 +153,11 @@ const eachSurfaceOriginRow = (input: GenerationFactsInputType, visit: RowVisitor
 	const {bindingPath} = ownerPathsOf(input);
 
 	for (const origin of input.facts.surfaceOrigins) {
-		visit(bindingPath.get(origin.bindingId) ?? origin.bindingId, [
-			origin.bindingId,
-			adapterIdOf(input),
-			origin.context,
-			origin.rootBindingId,
-			origin.relativeKey,
-			input.generationId,
-		]);
+		visit(
+			bindingPath.get(origin.bindingId) ?? origin.bindingId,
+			[origin.bindingId, adapterIdOf(input), origin.context, origin.rootBindingId, origin.relativeKey, input.generationId],
+			bindingPath.get(origin.rootBindingId),
+		);
 	}
 };
 
@@ -324,43 +317,42 @@ const eachBuildStatRow = (input: GenerationFactsInputType, visit: RowVisitorType
 export type TableWriteType = Readonly<{
 	table: string;
 	insertSql: string;
+	reviseSql?: string;
 	each: (input: GenerationFactsInputType, visit: RowVisitorType) => void;
 	before?: (writer: DatabaseSync) => void;
-	after?: (writer: DatabaseSync, input: GenerationFactsInputType, selected: ReadonlySet<string> | null, checkCancellation: (() => void) | undefined) => void;
+	after?: (writer: DatabaseSync, input: GenerationFactsInputType, selected: ReadonlySet<string> | null, checkCancellation: (() => void) | undefined) => number;
 }>;
 
-const resolveSymbolParents = (
-	writer: DatabaseSync,
-	input: GenerationFactsInputType,
-	selected: ReadonlySet<string> | null,
-	checkCancellation: (() => void) | undefined,
-): void => {
-	const update = writer.prepare(
-		`update symbol
-		 set enclosing_symbol_key = coalesce(
-			(select parent.symbol_key from symbol parent
-			 where parent.generation_key = symbol.generation_key and parent.id = ?),
-			-1)
-		 where generation_key = (select generation_key from generation where id = ?) and id = ?`,
-	);
+const INSERT_SYMBOL = `insert into symbol (generation_key, adapter_id, id, name, qualified_name, kind, file_key, start_line, start_column, end_line, end_column,
+	start_offset, end_offset, enclosing_symbol_key, external_target, external_name, exposure)
+	select g.generation_key, ?, ?, ?, ?, ?,
+		(select file_key from file where generation_key = g.generation_key and path = ?),
+		?, ?, ?, ?, ?, ?, case when ? is null then null else -1 end, ?, ?, ?
+	from generation g where g.id = ?`;
 
-	for (const symbol of input.facts.symbols) {
-		if (symbol.enclosingId !== null && (selected === null || selected.has(symbol.path))) {
-			checkCancellation?.();
-			update.run(symbol.enclosingId, input.generationId, symbol.id);
-		}
-	}
-};
+const SYMBOL_COLUMNS = [
+	'name',
+	'qualified_name',
+	'kind',
+	'file_key',
+	'start_line',
+	'start_column',
+	'end_line',
+	'end_column',
+	'start_offset',
+	'end_offset',
+	'external_target',
+	'external_name',
+	'exposure',
+] as const;
 
 export const PATH_TABLES: readonly TableWriteType[] = [
 	{
 		table: 'symbol',
-		insertSql: `insert into symbol (generation_key, adapter_id, id, name, qualified_name, kind, file_key, start_line, start_column, end_line, end_column,
-		 start_offset, end_offset, enclosing_symbol_key, external_target, external_name, exposure)
-		 select g.generation_key, ?, ?, ?, ?, ?,
-			(select file_key from file where generation_key = g.generation_key and path = ?),
-			?, ?, ?, ?, ?, ?, case when ? is null then null else -1 end, ?, ?, ?
-		 from generation g where g.id = ?`,
+		insertSql: INSERT_SYMBOL,
+		reviseSql: `${INSERT_SYMBOL}
+			on conflict(generation_key, id) do update set ${SYMBOL_COLUMNS.map((column) => `${column} = excluded.${column}`).join(', ')}
+			where ${SYMBOL_COLUMNS.map((column) => `symbol.${column} is not excluded.${column}`).join(' or ')}`,
 		each: eachSymbolRow,
 		after: resolveSymbolParents,
 	},

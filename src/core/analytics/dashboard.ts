@@ -178,6 +178,9 @@ const accumulatePersistenceStages = (builds: BuildAccumulatorType, value: unknow
 	const stages = [
 		'queueWaitMs',
 		'insertionMs',
+		'rewriteSelectionMs',
+		'factDeletionMs',
+		'factInsertionMs',
 		'countValidationMs',
 		'semanticValidationMs',
 		'publicationMetadataMs',

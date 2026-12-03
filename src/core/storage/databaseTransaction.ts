@@ -1,4 +1,5 @@
 import {type DatabaseSync} from 'node:sqlite';
+import {runSqliteOperation} from './sqliteFailure.ts';
 
 /** Writer-lock wait and COMMIT time for one successful transaction. */
 export type TransactionTimingType = Readonly<{
@@ -17,17 +18,23 @@ export type TransactionTimingType = Readonly<{
  */
 export const timedTransaction = (database: DatabaseSync, action: () => void, beforeCommit?: () => void): TransactionTimingType => {
 	const queueStartedAt = performance.now();
-	database.exec('begin immediate');
+	runSqliteOperation('acquire-write-transaction', () => {
+		database.exec('begin immediate');
+	});
 	const queueWaitMs = Math.round(performance.now() - queueStartedAt);
 
 	try {
 		action();
 		beforeCommit?.();
 		const commitStartedAt = performance.now();
-		database.exec('commit');
+		runSqliteOperation('commit', () => {
+			database.exec('commit');
+		});
 		return {queueWaitMs, commitMs: Math.round(performance.now() - commitStartedAt)};
 	} catch (error) {
-		database.exec('rollback');
+		if (database.isTransaction) {
+			database.exec('rollback');
+		}
 		throw error;
 	}
 };

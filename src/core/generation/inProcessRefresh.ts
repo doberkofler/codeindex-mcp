@@ -6,7 +6,7 @@ import {startProcessSample} from '../resources/processSample.ts';
 import {BUILD_LEASE_TTL_MS, type IndexDatabase} from '../storage/database.ts';
 import {type AdapterScanPlanType, type AdapterTargetType} from './adapterBuild.ts';
 import {adapterTargetsForScope, planAdapterScans} from './adapterRefresh.ts';
-import {buildFailureOf, buildProjectContextOfScan} from './buildFailure.ts';
+import {buildFailureOf, buildProjectContextOfScan, runBuildStage} from './buildFailure.ts';
 import {startBuildLeaseHeartbeat} from './buildLeaseHeartbeat.ts';
 import {acquireOrObserveBuildLease, externalBuildReport} from './externalBuild.ts';
 import {recordFailedRefresh, recordRefreshOutcome} from './refreshTelemetry.ts';
@@ -30,49 +30,49 @@ type InputType = Readonly<{
 	build: (plans: readonly AdapterScanPlanType[], startedAtEpoch: number) => Promise<BuildReportType>;
 }>;
 
-export type InProcessRefreshResultType = Readonly<{
-	report: BuildReportType;
-	plans: readonly AdapterScanPlanType[];
-}>;
-
 /**
  * Runs the qualification-only write lifecycle without a worker.
  *
  * @param input - In-process configuration and lifecycle dependencies.
- * @returns Build report and discovered scan plans.
+ * @returns Build report.
  */
-export const runInProcessRefresh = async (input: InputType): Promise<InProcessRefreshResultType> => {
+export const runInProcessRefresh = async (input: InputType): Promise<BuildReportType> => {
 	const startedAt = performance.now();
 	const startedAtEpoch = Date.now();
 	const targets = adapterTargetsForScope(input.targets, input.adapterIds);
-	const leaseOutcome = await acquireOrObserveBuildLease({
-		database: input.database,
-		requestedAdapterIds: targets.map((target) => target.adapter.id),
-		startedAt,
-		signal: input.signal,
-		tryAcquire: () => input.database.tryAcquireBuildLease(input.ownerId, process.pid, BUILD_LEASE_TTL_MS),
-		record: (event, fields) => {
-			input.analytics?.record(event, fields);
-		},
-	});
-	const externalReport = externalBuildReport(leaseOutcome, input.database, startedAtEpoch);
-
-	if (externalReport !== null) {
-		return {report: externalReport, plans: []};
-	}
-
-	const stopHeartbeat = startBuildLeaseHeartbeat({
-		renew: () => input.database.renewBuildLease(input.ownerId, BUILD_LEASE_TTL_MS),
-		intervalMs: LEASE_RENEW_MS,
-		onFailure: (failure, error): void => {
-			input.logger.debug('build lease renewal skipped', {failure, message: error instanceof Error ? error.message : null});
-		},
-	});
 	const sample = startProcessSample();
 	const resources = (): Readonly<Record<string, number>> => ({...sample.stop(), databaseBytes: input.database.databaseSizeBytes()});
 	let plans: readonly AdapterScanPlanType[] = [];
+	let leaseAcquired = false;
+	let stopHeartbeat: (() => void) | undefined;
 
 	try {
+		const leaseOutcome = await acquireOrObserveBuildLease({
+			database: input.database,
+			requestedAdapterIds: targets.map((target) => target.adapter.id),
+			startedAt,
+			signal: input.signal,
+			tryAcquire: () => runBuildStage('lease', () => input.database.tryAcquireBuildLease(input.ownerId, process.pid, BUILD_LEASE_TTL_MS)),
+			record: (event, fields) => {
+				input.analytics?.record(event, fields);
+			},
+		});
+		const externalReport = externalBuildReport(leaseOutcome, input.database, startedAtEpoch);
+		if (externalReport !== null) {
+			return externalReport;
+		}
+
+		leaseAcquired = true;
+		stopHeartbeat = startBuildLeaseHeartbeat({
+			renew: () => input.database.renewBuildLease(input.ownerId, BUILD_LEASE_TTL_MS),
+			intervalMs: LEASE_RENEW_MS,
+			onFailure: (failure, error): void => {
+				input.logger.debug('build lease renewal skipped', {failure, message: error instanceof Error ? error.message : null});
+			},
+		});
+		runBuildStage('persistence', () => {
+			input.database.prepareBuildStorage();
+		});
 		const published = input.database.getPublishedGeneration();
 		plans = await planAdapterScans({
 			config: input.config,
@@ -93,7 +93,7 @@ export const runInProcessRefresh = async (input: InputType): Promise<InProcessRe
 			resources: resources(),
 			report,
 		});
-		return {report, plans};
+		return report;
 	} catch (error) {
 		recordFailedRefresh({
 			logger: input.logger,
@@ -103,7 +103,7 @@ export const runInProcessRefresh = async (input: InputType): Promise<InProcessRe
 			message: error instanceof Error ? error.message : String(error),
 			failure: buildFailureOf(
 				error,
-				'scan',
+				leaseAcquired ? 'scan' : 'lease',
 				buildProjectContextOfScan(plans.find((plan) => plan.scan !== null)?.scan ?? null),
 				plans.length === 1 ? (plans[0]?.adapterId ?? null) : null,
 			),
@@ -112,12 +112,14 @@ export const runInProcessRefresh = async (input: InputType): Promise<InProcessRe
 		throw error;
 	} finally {
 		sample.stop();
-		stopHeartbeat();
+		stopHeartbeat?.();
 
-		try {
-			input.database.releaseBuildLease(input.ownerId);
-		} catch {
-			// The lease may already have been taken over; publication remains authoritative.
+		if (leaseAcquired) {
+			try {
+				input.database.releaseBuildLease(input.ownerId);
+			} catch {
+				// The lease may already have been taken over; publication remains authoritative.
+			}
 		}
 	}
 };

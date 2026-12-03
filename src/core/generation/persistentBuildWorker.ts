@@ -41,6 +41,7 @@ type WaiterType = Readonly<{
 export type PersistentBuildWorkerOptionsType = Readonly<{
 	workerEntry: string;
 	descriptors: readonly ResolvedAdapterDescriptorType[];
+	databaseContext?: DatabaseOpenContextType;
 	debug: boolean;
 	/** Milliseconds an unused worker is retained before it is stopped. Zero keeps it alive. */
 	idleMs: number;
@@ -163,6 +164,7 @@ export class PersistentBuildWorker {
 				cancellationBuffer,
 				startedAtEpoch: input.startedAtEpoch,
 				debug: this.#options.debug,
+				databaseContext: this.#options.databaseContext,
 			};
 			// oxlint-disable-next-line unicorn/require-post-message-target-origin -- Worker.postMessage has no targetOrigin.
 			worker.postMessage(request);

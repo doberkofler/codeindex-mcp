@@ -1,3 +1,5 @@
+import {type DatabaseSync} from 'node:sqlite';
+
 import {type GenerationRowType, type GenerationStateType, type IndexedDependencyBindingType, type StoredDependencyEdgeType} from '../model.ts';
 
 export type SqlRowType = Readonly<Record<string, unknown>>;
@@ -25,6 +27,11 @@ export const asNumber = (row: SqlRowType, key: string): number => {
 	}
 
 	return value;
+};
+
+export const totalChanges = (writer: DatabaseSync): number => {
+	const row = writer.prepare('select total_changes() as total').get();
+	return row === undefined ? 0 : asNumber(row, 'total');
 };
 
 const toGenerationState = (value: string): GenerationStateType => {

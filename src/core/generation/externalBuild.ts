@@ -191,15 +191,16 @@ const retryAfterContention = async (input: ContendedBuildLeaseInputType): Promis
 		return {state: 'acquired'};
 	}
 
-	const observation = await observeExternalBuild({
-		database: input.database,
-		baseline: input.baseline,
-		startedAt: input.startedAt,
-		...(input.signal === undefined ? {} : {signal: input.signal}),
-		...(input.isCancelled === undefined ? {} : {isCancelled: input.isCancelled}),
-		...(input.record === undefined ? {} : {record: input.record}),
-	});
-	return observation.state === 'lease-expired' ? retryAfterContention(input) : observation;
+	const observation = await observeExternalBuild(input);
+	if (observation.state !== 'lease-expired') {
+		return observation;
+	}
+
+	// If the lease has expired but its owner still holds a writer transaction,
+	// wait before retrying and check what committed during that wait.
+	await delay(POLL_INTERVAL_MS);
+	const afterWait = await observeExternalBuild(input);
+	return afterWait.state === 'lease-expired' ? retryAfterContention(input) : afterWait;
 };
 
 /**

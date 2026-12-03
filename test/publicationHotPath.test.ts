@@ -38,7 +38,7 @@ const PROVENANCE = {
 
 let directory: string | undefined;
 
-const seedOf = (adapterId: string, relativePath: string): GenerationFactSeedType => {
+const seedOf = (adapterId: string, relativePath: string, symbolCount = 1): GenerationFactSeedType => {
 	if (directory === undefined) {
 		throw new Error('Test directory is not initialized');
 	}
@@ -46,7 +46,7 @@ const seedOf = (adapterId: string, relativePath: string): GenerationFactSeedType
 	const absolutePath = path.join(directory, 'workspace', relativePath);
 	mkdirSync(path.dirname(absolutePath), {recursive: true});
 	writeFileSync(absolutePath, '');
-	const seed = createGenerationFactSeed({path: relativePath});
+	const seed = createGenerationFactSeed({path: relativePath, symbolCount});
 
 	return {
 		...seed,
@@ -226,6 +226,72 @@ describe('publication rollback isolation', () => {
 				['oracle', 1, 'present'],
 				['typescript', 3, 'absent'],
 			]);
+		} finally {
+			database.close();
+		}
+	});
+});
+
+describe('publication rewrite scope', () => {
+	afterEach(cleanupTest);
+
+	it.each([false, true])('preserves cross-file occurrences when a symbol changes (cross-file surface origin: %s)', (withOrigin) => {
+		const database = openDatabase();
+		try {
+			const seed = seedOf('typescript', 'src/definition.ts', 2);
+			const consumer = seedOf('typescript', 'src/consumer.ts');
+			const consumerPath = firstOf(consumer.files).path;
+			const definition = firstOf(seed.facts.occurrences);
+			const member = firstOf(seed.facts.symbols.slice(1));
+			const rootBinding = firstOf(seed.facts.bindings.filter(({symbolId}) => symbolId === definition.symbolId));
+			const localBinding = firstOf(seed.facts.bindings.filter(({symbolId}) => symbolId === member.id));
+			const reference = {
+				...definition,
+				path: consumerPath,
+				role: 'reference' as const,
+			};
+			const adapter = adapterOf({
+				...seed,
+				files: [...seed.files, ...consumer.files],
+				facts: {
+					...seed.facts,
+					symbols: seed.facts.symbols.map((symbol) => (symbol.id === member.id ? {...symbol, path: consumerPath} : symbol)),
+					occurrences: [
+						...seed.facts.occurrences.map((occurrence) => (occurrence.symbolId === member.id ? {...occurrence, path: consumerPath} : occurrence)),
+						reference,
+					],
+					bindingSites: seed.facts.bindingSites.map((site) => (site.bindingId === localBinding.bindingId ? {...site, path: consumerPath} : site)),
+					surfaceOrigins: withOrigin
+						? [
+								{
+									bindingId: localBinding.bindingId,
+									rootBindingId: rootBinding.bindingId,
+									rootKey: rootBinding.bindingKey,
+									context: firstOf(seed.projects).name,
+									relativeKey: 'member',
+								},
+							]
+						: [],
+				},
+			});
+			publish(database, [adapter]);
+			if (directory === undefined) {
+				throw new Error('Test directory is not initialized');
+			}
+			using reader = new DatabaseSync(path.join(directory, 'index.sqlite'), {readOnly: true});
+			const readConsumer = reader.prepare(
+				`select f.file_key, o.occurrence_key, o.symbol_key from file f
+				 join occurrence o on o.file_key = f.file_key where f.path = 'src/consumer.ts' and o.role = 'reference'`,
+			);
+			const before = firstOf(readConsumer.all());
+			const facts = factsOf(adapter);
+			const symbols = facts.symbols.map((symbol) => (symbol.id === definition.symbolId ? {...symbol, qualifiedName: 'updated'} : symbol));
+			const report = revise(database, [{...adapter, facts: {...facts, symbols}}]);
+			expect(report.changedPaths).toStrictEqual(withOrigin ? [consumerPath, 'src/definition.ts'] : ['src/definition.ts']);
+			expect(report.persistence).toMatchObject({digestChangedPathCount: 1, cascadeAddedPathCount: withOrigin ? 1 : 0});
+			expect(readConsumer.get()).toStrictEqual(before);
+			expect(database.countRows('generation', 'surface_binding_origin')).toBe(withOrigin ? 1 : 0);
+			database.verifyIntegrity();
 		} finally {
 			database.close();
 		}

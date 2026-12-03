@@ -105,9 +105,6 @@ export class CodeIndex {
 			? restoredWatchPlans
 			: createAdapterWatchPlans(this.#config, this.#targets, null);
 
-		if (!watchPlansMatchTargets(restoredWatchPlans, this.#targets) && this.#buildWorker === null) {
-			database.putWatchPlans(watchPlans);
-		}
 		this.#coordinator = new RefreshCoordinator({
 			logger,
 			adapters: this.#targets.map((target) => ({
@@ -187,8 +184,7 @@ export class CodeIndex {
 	): Promise<BuildReportType> {
 		const report = await this.#activity.run({reason, force, adapterIds}, async () => {
 			if (this.#buildWorker !== null) {
-				const workerReport = await this.#performWorkerRefresh(reason, force, adapterIds, signal);
-				return workerReport;
+				return this.#performWorkerRefresh(reason, force, adapterIds, signal);
 			}
 
 			const inProcessReport = await this.#performInProcessRefresh(reason, force, adapterIds, signal);
@@ -271,7 +267,7 @@ export class CodeIndex {
 		signal: AbortSignal,
 	): Promise<BuildReportType> {
 		debug('in-process refresh start', {reason, force, adapters: adapterIds});
-		const result = await runInProcessRefresh({
+		const report = await runInProcessRefresh({
 			reason,
 			force,
 			adapterIds,
@@ -285,7 +281,7 @@ export class CodeIndex {
 			compilerDriftObserved: this.#compilerDriftObserved,
 			onProgress: this.#activity.update,
 			build: async (plans: readonly AdapterScanPlanType[], startedAtEpoch: number) => {
-				const report = await buildGeneration({
+				const built = await buildGeneration({
 					config: this.#config,
 					database: this.#database,
 					logger: this.#logger,
@@ -298,17 +294,21 @@ export class CodeIndex {
 					isCancelled: () => signal.aborted,
 					onProgress: this.#activity.update,
 				});
-				return report;
+				if (built.outcome !== 'superseded') {
+					const updates = createAdapterWatchPlans(this.#config, this.#targets, plans);
+					this.#database.putWatchPlans(mergeAdapterWatchPlans(this.#database.getWatchPlans(), updates, this.#targets));
+				}
+				return built;
 			},
 		});
-		if (result.report.outcome !== 'superseded') {
-			const updates = createAdapterWatchPlans(this.#config, this.#targets, result.plans);
-			const plans = mergeAdapterWatchPlans(this.#watchController.plans, updates, this.#targets);
-			this.#database.putWatchPlans(plans);
-			this.#watchController.update(plans);
+		if (report.outcome !== 'superseded') {
+			const plans = this.#database.getWatchPlans();
+			if (watchPlansMatchTargets(plans, this.#targets)) {
+				this.#watchController.update(plans);
+			}
 		}
 		this.#published = this.#database.getPublishedGeneration();
-		return result.report;
+		return report;
 	}
 	public getStatus(): IndexStatusType {
 		const {status, published} = readIndexStatus({

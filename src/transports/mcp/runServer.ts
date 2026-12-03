@@ -81,7 +81,7 @@ export const run = async (options: CodeIndexOptionsType = {}): Promise<void> => 
 		vcs,
 	} as const;
 	const adapterSet = await loadConfiguredAdapters(config);
-	const workerSelection = buildWorkerOf(config, options, adapterSet);
+	const workerSelection = buildWorkerOf(config, {...options, databaseContext}, adapterSet);
 
 	if (workerSelection.worker !== null) {
 		try {
@@ -94,7 +94,7 @@ export const run = async (options: CodeIndexOptionsType = {}): Promise<void> => 
 
 	const database =
 		workerSelection.worker === null
-			? IndexDatabase.open(config.databasePath, databaseContext)
+			? IndexDatabase.openForBuild(config.databasePath, databaseContext, true)
 			: IndexDatabase.openReadOnly(config.databasePath, databaseContext);
 	const workingCopy = database.getWorkingCopy();
 	const analytics = createAnalyticsRecorder({

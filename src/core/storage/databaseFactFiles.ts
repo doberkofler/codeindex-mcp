@@ -1,6 +1,7 @@
 import {type DatabaseSync} from 'node:sqlite';
 import {type ScanProjectResultType, type SourceFileType} from '../model.ts';
-import {asString} from './databaseRows.ts';
+import {asString, totalChanges} from './databaseRows.ts';
+import {runSqliteOperation} from './sqliteFailure.ts';
 
 const FILE_INSERT_SQL = `insert into file (generation_key, adapter_id, path, sha256, content_sha256, line_count)
 	 select generation_key, ?, ?, ?, (select sha256 from content where sha256 = ?), ?
@@ -14,6 +15,7 @@ const FILE_INSERT_SQL = `insert into file (generation_key, adapter_id, path, sha
  * the adapter are removed, so one adapter's manifest cannot delete another's.
  *
  * @param input - Writer, generation, adapter, files, and cancellation checkpoint.
+ * @returns Number of file rows inserted or updated.
  */
 export const syncGenerationFiles = (
 	input: Readonly<{
@@ -22,9 +24,11 @@ export const syncGenerationFiles = (
 		files: readonly SourceFileType[];
 		adapterId: string;
 		checkCancellation?: () => void;
+		/** A fact revision removes vanished files after surviving symbols can move. */
+		preserveMissing?: boolean;
 	}>,
-): void => {
-	const {writer, generationId, files, adapterId, checkCancellation} = input;
+): number => {
+	const {writer, generationId, files, adapterId, checkCancellation, preserveMissing = false} = input;
 	checkCancellation?.();
 	const existing = new Set(
 		writer
@@ -39,35 +43,40 @@ export const syncGenerationFiles = (
 	const insert = writer.prepare(FILE_INSERT_SQL);
 	const update = writer.prepare(
 		`update file set sha256 = ?, content_sha256 = (select sha256 from content where sha256 = ?), line_count = ?
-		 where generation_key = (select generation_key from generation where id = ?) and path = ?`,
+		 where generation_key = (select generation_key from generation where id = ?) and path = ?
+		 and (sha256 is not ? or content_sha256 is not (select sha256 from content where sha256 = ?) or line_count is not ?)`,
 	);
 	const remove = writer.prepare(
 		`delete from file
 		 where generation_key = (select generation_key from generation where id = ?) and adapter_id = ? and path = ?`,
 	);
 	const current = new Set<string>();
+	let written = 0;
 
 	for (const file of files) {
 		checkCancellation?.();
 		current.add(file.path);
 
 		try {
-			if (existing.has(file.path)) {
-				update.run(file.sha256, file.sha256, file.lineCount, generationId, file.path);
-			} else {
-				insert.run(adapterId, file.path, file.sha256, file.sha256, file.lineCount, generationId);
-			}
+			const result = existing.has(file.path)
+				? update.run(file.sha256, file.sha256, file.lineCount, generationId, file.path, file.sha256, file.sha256, file.lineCount)
+				: insert.run(adapterId, file.path, file.sha256, file.sha256, file.lineCount, generationId);
+			written += Number(result.changes);
 		} catch (error) {
 			throw new Error(`file row insert failed for ${file.path}: ${error instanceof Error ? error.message : String(error)}`, {cause: error});
 		}
 	}
 
-	for (const path of existing) {
-		checkCancellation?.();
-		if (!current.has(path)) {
-			remove.run(generationId, adapterId, path);
+	if (!preserveMissing) {
+		for (const path of existing) {
+			checkCancellation?.();
+			if (!current.has(path)) {
+				remove.run(generationId, adapterId, path);
+			}
 		}
 	}
+
+	return written;
 };
 
 /**
@@ -75,7 +84,7 @@ export const syncGenerationFiles = (
  *
  * @param writer - Writer connection inside an open transaction.
  * @param input - Generation, adapter, and project contexts.
- * @returns The number of context rows written.
+ * @returns Context writes, delete-side row changes, and deletion time.
  */
 export const syncProjectContexts = (
 	writer: DatabaseSync,
@@ -85,12 +94,13 @@ export const syncProjectContexts = (
 		projects: readonly ScanProjectResultType[];
 		checkCancellation?: () => void;
 	}>,
-): number => {
+): Readonly<{writtenRows: number; deletedRows: number; factDeletionMs: number}> => {
 	input.checkCancellation?.();
 	const statement = writer.prepare(
 		`insert into project_context (generation_key, adapter_id, name, project_file, config_hash)
 		 select generation_key, ?, ?, ?, ? from generation where id = ?
-		 on conflict(generation_key, adapter_id, name) do update set project_file = excluded.project_file, config_hash = excluded.config_hash`,
+		 on conflict(generation_key, adapter_id, name) do update set project_file = excluded.project_file, config_hash = excluded.config_hash
+		 where project_context.project_file is not excluded.project_file or project_context.config_hash is not excluded.config_hash`,
 	);
 	const remove = writer.prepare(
 		`delete from project_context
@@ -112,16 +122,18 @@ export const syncProjectContexts = (
 	for (const project of input.projects) {
 		input.checkCancellation?.();
 		current.add(project.name);
-		statement.run(input.adapterId, project.name, project.projectFile, project.configHash, input.generationId);
-		written += 1;
+		written += Number(statement.run(input.adapterId, project.name, project.projectFile, project.configHash, input.generationId).changes);
 	}
 
-	for (const name of existing) {
-		input.checkCancellation?.();
-		if (!current.has(name)) {
+	const removed = [...existing].filter((name) => !current.has(name));
+	const deletionStartedAt = performance.now();
+	const before = totalChanges(writer);
+	runSqliteOperation('delete-facts', () => {
+		for (const name of removed) {
+			input.checkCancellation?.();
 			remove.run(input.generationId, input.adapterId, name);
 		}
-	}
+	});
 
-	return written;
+	return {writtenRows: written, deletedRows: totalChanges(writer) - before, factDeletionMs: performance.now() - deletionStartedAt};
 };

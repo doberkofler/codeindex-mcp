@@ -1,4 +1,5 @@
 import {type ScanProjectResultType, type ScanResultType} from '../model.ts';
+import {isSqliteCode, isSqliteOperation, sqliteFailureOf} from '../storage/sqliteFailure.ts';
 import {type BuildFailureCauseType, buildFailureCauseOf, isBuildFailureCause} from './buildFailureCause.ts';
 
 /**
@@ -43,6 +44,8 @@ export type BuildFailureType = Readonly<{
 	readonly cause: BuildFailureCauseType;
 	readonly stage: BuildFailureStageType;
 	readonly errno: string | null;
+	readonly sqliteCode: ReturnType<typeof sqliteFailureOf>['sqliteCode'];
+	readonly sqliteOperation: ReturnType<typeof sqliteFailureOf>['sqliteOperation'];
 	readonly project: BuildProjectContextType | null;
 	/** Adapter that failed, or null when the failure is not adapter-specific. */
 	readonly adapter: string | null;
@@ -209,10 +212,12 @@ export const buildProjectContextOfScan = (scan: ScanResultType | null): BuildPro
 const buildFailureMessage = (failure: BuildFailureType): string => {
 	const location = `${failure.cause} at ${failure.stage}`;
 	const errno = failure.errno === null ? '' : `, ${failure.errno}`;
+	const sqlite = failure.sqliteCode === null ? '' : `, SQLite ${String(failure.sqliteCode)}`;
+	const operation = failure.sqliteOperation === null ? '' : `, ${failure.sqliteOperation}`;
 	const adapter = failure.adapter === null ? '' : `, adapter ${failure.adapter}`;
 	const project = failure.project === null ? '' : `, ${failure.project.name} (${failure.project.file})`;
 
-	return `Index build failed (${location}${errno}${adapter}${project})`;
+	return `Index build failed (${location}${errno}${sqlite}${operation}${adapter}${project})`;
 };
 
 /**
@@ -251,12 +256,14 @@ export const buildFailureOf = (
 	}
 
 	const attachedAdapter = adapterOf(error);
+	const sqlite = sqliteFailureOf(error);
 
 	return {
 		outcome: 'failed',
-		cause: buildFailureCauseOf(error),
+		cause: sqlite.sqliteCode === null ? buildFailureCauseOf(error) : 'persistence',
 		stage: stageOf(error, fallbackStage),
-		errno: errnoOf(error),
+		errno: errnoOf(error) ?? (sqlite.sqliteCode === null ? null : 'ERR_SQLITE_ERROR'),
+		...sqlite,
 		project,
 		adapter: attachedAdapter ?? adapter,
 	};
@@ -266,6 +273,16 @@ const isWorkerErrno = (errno: unknown): boolean => errno === null || (typeof err
 
 const isWorkerAdapter = (adapter: unknown): boolean =>
 	adapter === undefined || adapter === null || (typeof adapter === 'string' && /^[a-z][a-z0-9_-]{0,63}$/u.test(adapter));
+
+const workerSqliteFailure = (value: object): Pick<BuildFailureType, 'sqliteCode' | 'sqliteOperation'> | null => {
+	const sqliteCode = fieldOf(value, 'sqliteCode') ?? null;
+	const sqliteOperation = fieldOf(value, 'sqliteOperation') ?? null;
+	if ((sqliteCode !== null && !isSqliteCode(sqliteCode)) || (sqliteOperation !== null && (sqliteCode === null || !isSqliteOperation(sqliteOperation)))) {
+		return null;
+	}
+
+	return {sqliteCode, sqliteOperation};
+};
 
 /**
  * Validates a worker failure envelope received across the thread boundary.
@@ -282,6 +299,7 @@ export const buildFailureFromWorkerPayload = (value: unknown): BuildFailureType 
 	const cause = fieldOf(value, 'cause');
 	const stage = fieldOf(value, 'stage');
 	const errno = fieldOf(value, 'errno');
+	const sqlite = workerSqliteFailure(value);
 	const project = fieldOf(value, 'project');
 	const adapter = fieldOf(value, 'adapter');
 
@@ -289,7 +307,7 @@ export const buildFailureFromWorkerPayload = (value: unknown): BuildFailureType 
 		return null;
 	}
 
-	if (!isWorkerErrno(errno) || (project !== null && !isProjectContext(project)) || !isWorkerAdapter(adapter)) {
+	if (!isWorkerErrno(errno) || (project !== null && !isProjectContext(project)) || !isWorkerAdapter(adapter) || sqlite === null) {
 		return null;
 	}
 
@@ -298,6 +316,7 @@ export const buildFailureFromWorkerPayload = (value: unknown): BuildFailureType 
 		cause,
 		stage,
 		errno: typeof errno === 'string' ? errno : null,
+		...sqlite,
 		project,
 		adapter: typeof adapter === 'string' ? adapter : null,
 	};

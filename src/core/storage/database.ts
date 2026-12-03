@@ -44,15 +44,14 @@ import {
 	type MultiGenerationCommitInputType,
 } from './databaseCommit.ts';
 import {publishNewGeneration} from './databasePublish.ts';
-import {ensureIdentity, ensureMetadata, readWorkingCopy, type DatabaseOpenContextType} from './databaseIdentity.ts';
+import {readWorkingCopy, type DatabaseOpenContextType} from './databaseIdentity.ts';
 import {acquireLease, readLease, releaseLease, renewLease} from './databaseLease.ts';
-import {explainQueryPlan, openDatabaseConnections, openReadOnlyDatabaseConnection} from './databaseOpen.ts';
+import {explainQueryPlan, openIndexStorage, openReadOnlyDatabaseConnection, prepareBuildStorage} from './databaseOpen.ts';
 import {checkpointWal, checkpointWalSafely, type WalCheckpointType} from './databaseWal.ts';
-import {registerProcessOwner, type ProcessOwnerType} from './processOwnership.ts';
+import {type ProcessOwnerType} from './processOwnership.ts';
 import {findReusableGeneration as findStoredReusableGeneration, readGeneration, readGenerationAdapters, readPublishedGeneration} from './databaseRead.ts';
 import {asNumber} from './databaseRows.ts';
 import {verifyDatabaseIntegrity} from './databaseIntegrity.ts';
-import {ensureStatistics} from './databaseStatistics.ts';
 import {readBuildStats} from './databaseFactStats.ts';
 import {readWatchPlans, writeWatchPlans} from './databaseWatchPlans.ts';
 import {
@@ -86,6 +85,7 @@ import {
 	symbolsAtPosition,
 } from './databasePublicationQueries.ts';
 import {readSnapshot} from './databaseSnapshot.ts';
+import {runSqliteOperation} from './sqliteFailure.ts';
 
 const debug = debugFor('database');
 
@@ -105,11 +105,13 @@ export class IndexDatabase {
 	readonly #writer: DatabaseSync | null;
 	readonly #projectId: string;
 	readonly #owner: ProcessOwnerType | null;
-	private constructor(reader: DatabaseSync, writer: DatabaseSync | null, projectId: string, owner: ProcessOwnerType | null) {
+	readonly #context: DatabaseOpenContextType;
+	private constructor(reader: DatabaseSync, writer: DatabaseSync | null, context: DatabaseOpenContextType, owner: ProcessOwnerType | null) {
 		this.#reader = reader;
 		this.#writer = writer;
-		this.#projectId = projectId;
+		this.#projectId = context.projectId ?? 'default';
 		this.#owner = owner;
+		this.#context = context;
 	}
 	/** Opens an index, recreating an incompatible cache.
 	 * @param databasePath - SQLite file path, or `:memory:` for one connection.
@@ -117,23 +119,23 @@ export class IndexDatabase {
 	 * @returns The opened database.
 	 */
 	public static open(databasePath: string, context: DatabaseOpenContextType = {}): IndexDatabase {
-		const owner = databasePath === ':memory:' ? null : registerProcessOwner(databasePath);
-		try {
-			const {writer, reader} = openDatabaseConnections(databasePath, context.rootDir);
-			const projectId = context.projectId ?? 'default';
-			const database = new IndexDatabase(reader, writer, projectId, owner);
-			ensureMetadata(writer);
-			pruneStoredDeadArtifacts(writer);
-			ensureIdentity({writer, reader, context});
-			database.discardIncompleteGenerations();
-			ensureStatistics(reader, writer);
-			database.checkpoint();
-			debug('database opened', {path: databasePath, projectId});
-			return database;
-		} catch (error) {
-			owner?.release();
-			throw error;
-		}
+		const {reader, writer, owner} = openIndexStorage(databasePath, context);
+		return new IndexDatabase(reader, writer, context, owner);
+	}
+	/**
+	 * Opens a build contender without running write-side housekeeping on current storage.
+	 * @param databasePath - Path of the derived index.
+	 * @param context - Working-copy and project identity.
+	 * @param quickCheck - Verify existing storage, recovering on corruption.
+	 * @returns The opened database.
+	 */
+	public static openForBuild(databasePath: string, context: DatabaseOpenContextType, quickCheck = false): IndexDatabase {
+		const {reader, writer, owner} = openIndexStorage(databasePath, context, {quickCheck});
+		return new IndexDatabase(reader, writer, context, owner);
+	}
+	/** Runs steady-state housekeeping after the caller has acquired the build lease. */
+	public prepareBuildStorage(): void {
+		prepareBuildStorage({reader: this.#reader, writer: this.#writeConnection()}, this.#context);
 	}
 	/** Opens an initialized index without write ownership.
 	 * @param databasePath - Existing file-backed SQLite index.
@@ -142,7 +144,7 @@ export class IndexDatabase {
 	 */
 	public static openReadOnly(databasePath: string, context: DatabaseOpenContextType = {}): IndexDatabase {
 		const reader = openReadOnlyDatabaseConnection(databasePath, context.rootDir);
-		return new IndexDatabase(reader, null, context.projectId ?? 'default', null);
+		return new IndexDatabase(reader, null, context, null);
 	}
 	#writeConnection(): DatabaseSync {
 		if (this.#writer === null) {
@@ -154,14 +156,6 @@ export class IndexDatabase {
 	public getWorkingCopy(): WorkingCopyIdentityType | null {
 		return readWorkingCopy(this.#reader);
 	}
-	public discardIncompleteGenerations(): void {
-		this.#writeConnection().exec(
-			`delete from generation
-			 where state = 'failed'
-			 or (state = 'building' and julianday(started_at) < julianday('now', '-1 hour'))`,
-		);
-		debug('incomplete generations discarded');
-	}
 	public getGeneration(id: string): GenerationRowType | null {
 		return readGeneration(this.#reader, id);
 	}
@@ -172,7 +166,9 @@ export class IndexDatabase {
 		return readWatchPlans(this.#reader);
 	}
 	public putWatchPlans(plans: readonly AdapterWatchPlanType[]): void {
-		writeWatchPlans(this.#writeConnection(), plans);
+		runSqliteOperation('database-maintenance', () => {
+			writeWatchPlans(this.#writeConnection(), plans);
+		});
 	}
 	/**
 	 * Reads per-adapter provenance for one generation.
@@ -194,12 +190,14 @@ export class IndexDatabase {
 			inputHash?: string;
 		}>,
 	): void {
-		this.#writeConnection()
-			.prepare(
-				`insert into generation (id, state, source_hash, config_hash, input_hash, started_at)
-				 values (?, 'building', ?, ?, ?, ?)`,
-			)
-			.run(input.id, input.sourceHash, input.configHash, input.inputHash ?? input.configHash, new Date().toISOString());
+		runSqliteOperation('insert-facts', () => {
+			this.#writeConnection()
+				.prepare(
+					`insert into generation (id, state, source_hash, config_hash, input_hash, started_at)
+					 values (?, 'building', ?, ?, ?, ?)`,
+				)
+				.run(input.id, input.sourceHash, input.configHash, input.inputHash ?? input.configHash, new Date().toISOString());
+		});
 	}
 	/**
 	 * Inserts immutable content versions keyed by raw SHA-256.

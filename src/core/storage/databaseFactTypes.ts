@@ -41,17 +41,36 @@ export type GenerationFactCountsType = Readonly<{
 	readonly buildStats: number;
 }>;
 
-/** One fact write and the paths whose persisted fact rows changed. */
-export type GenerationFactWriteType = Readonly<{
-	readonly counts: GenerationFactCountsType;
+/** Measured work for one adapter's fact write. Durations are unrounded until aggregated. */
+export type FactWriteMetricsType = Readonly<{
 	readonly changedPaths: readonly string[];
+	readonly digestChangedPathCount: number;
+	readonly cascadeAddedPathCount: number;
+	readonly rewriteSelectionMs: number;
+	readonly factDeletionMs: number;
+	readonly factInsertionMs: number;
 	/** Adapter-owned rows selected for insertion after path filtering. */
 	readonly selectedRows: number;
-	/** Adapter-owned rows removed directly or by cascades before insertion. */
+	/** Logical row changes made by direct deletes and their cascades. */
 	readonly deletedRows: number;
 	/** Adapter-owned rows actually inserted or updated. */
 	readonly writtenRows: number;
 }>;
+
+export const EMPTY_FACT_WRITE: FactWriteMetricsType = {
+	changedPaths: [],
+	digestChangedPathCount: 0,
+	cascadeAddedPathCount: 0,
+	selectedRows: 0,
+	deletedRows: 0,
+	writtenRows: 0,
+	rewriteSelectionMs: 0,
+	factDeletionMs: 0,
+	factInsertionMs: 0,
+};
+
+/** One fact write and the paths whose persisted fact rows changed. */
+export type GenerationFactWriteType = FactWriteMetricsType & Readonly<{readonly counts: GenerationFactCountsType}>;
 
 /** Accepted generation states for one fact write. */
 export type GenerationFactWriteModeType = 'insert' | 'revise';

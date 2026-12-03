@@ -2,11 +2,16 @@ import {existsSync, mkdirSync, renameSync, rmSync} from 'node:fs';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {debugFor} from '../logging/debug.ts';
+import {pruneDeadArtifacts} from './databaseContent.ts';
+import {ensureIdentity, ensureMetadata, type DatabaseOpenContextType} from './databaseIdentity.ts';
 import {verifyDatabaseIntegrity, verifyDatabaseQuickCheck} from './databaseIntegrity.ts';
 import {asString} from './databaseRows.ts';
-import {applyWalPolicy} from './databaseWal.ts';
+import {ensureStatistics} from './databaseStatistics.ts';
+import {applyWalPolicy, checkpointWal} from './databaseWal.ts';
+import {registerProcessOwner, type ProcessOwnerType} from './processOwnership.ts';
 import {pruneSchemaBackups} from './schemaBackup.ts';
 import {SCHEMA_SQL, SCHEMA_VERSION} from './schema.ts';
+import {runSqliteOperation, sqliteFailureOf} from './sqliteFailure.ts';
 import {assertWorkspaceBinding} from './workspaceBinding.ts';
 
 const debug = debugFor('database');
@@ -16,15 +21,6 @@ const SQLITE_LOCKED = 6;
 const SQLITE_IOERR = 10;
 const SQLITE_FULL = 13;
 const SQLITE_CANTOPEN = 14;
-
-const sqliteCodeOf = (error: unknown): number | null => {
-	if (typeof error !== 'object' || error === null || !('errcode' in error)) {
-		return null;
-	}
-
-	const {errcode} = error;
-	return typeof errcode === 'number' ? errcode & 255 : null;
-};
 
 /**
  * Reports whether a failure to read the schema version concerns access, not content.
@@ -38,7 +34,7 @@ const sqliteCodeOf = (error: unknown): number | null => {
  * @returns True when the failure must propagate instead of triggering a rebuild.
  */
 const isAccessFailure = (error: unknown): boolean => {
-	const code = sqliteCodeOf(error);
+	const code = (sqliteFailureOf(error).sqliteCode ?? 0) & 255;
 	return code === SQLITE_BUSY || code === SQLITE_LOCKED || code === SQLITE_IOERR || code === SQLITE_FULL || code === SQLITE_CANTOPEN;
 };
 
@@ -142,7 +138,36 @@ const recreateIfIncompatible = (databasePath: string, expectedVersion: string): 
  * @returns Writer and read-only connections to the current schema.
  * @throws {@link Error} When the database belongs to a different workspace root.
  */
-export const openDatabaseConnections = (databasePath: string, rootDir?: string): Readonly<{writer: DatabaseSync; reader: DatabaseSync}> => {
+type DatabaseConnectionsType = Readonly<{writer: DatabaseSync; reader: DatabaseSync}>;
+
+const configureConnection = (database: DatabaseSync): void => {
+	database.exec('pragma foreign_keys = on; pragma busy_timeout = 5000; pragma mmap_size = 1073741824; pragma cache_size = -32768');
+};
+
+const openConnections = (databasePath: string, initialize?: (writer: DatabaseSync) => void): DatabaseConnectionsType => {
+	const writer = new DatabaseSync(databasePath);
+	let reader: DatabaseSync | undefined;
+
+	try {
+		configureConnection(writer);
+		initialize?.(writer);
+		applyWalPolicy(writer);
+		reader = databasePath === ':memory:' ? writer : new DatabaseSync(databasePath, {readOnly: true});
+		if (reader !== writer) {
+			configureConnection(reader);
+		}
+
+		return {writer, reader};
+	} catch (error) {
+		if (reader !== writer) {
+			reader?.close();
+		}
+		writer.close();
+		throw error;
+	}
+};
+
+export const openDatabaseConnections = (databasePath: string, rootDir?: string): DatabaseConnectionsType => {
 	let recoveryPath: string | null = null;
 
 	if (databasePath !== ':memory:') {
@@ -151,33 +176,79 @@ export const openDatabaseConnections = (databasePath: string, rootDir?: string):
 		recoveryPath = recreateIfIncompatible(databasePath, SCHEMA_VERSION);
 	}
 
-	const writer = new DatabaseSync(databasePath);
+	return openConnections(databasePath, (writer) => {
+		writer.exec('pragma journal_mode = wal');
+		writer.exec(SCHEMA_SQL);
 
-	writer.exec('pragma journal_mode = wal');
-	writer.exec('pragma foreign_keys = on');
-	writer.exec('pragma busy_timeout = 5000');
-	writer.exec('pragma mmap_size = 1073741824');
-	writer.exec('pragma cache_size = -32768');
-	writer.exec(SCHEMA_SQL);
-	applyWalPolicy(writer);
+		// Keep recovery points until a replacement has passed its integrity check.
+		if (recoveryPath !== null) {
+			verifyDatabaseIntegrity(writer);
+			pruneSchemaBackups(databasePath, recoveryPath);
+		}
+	});
+};
 
-	// A superseded recovery point is removed only after the replacement schema
-	// has been created and passes its integrity check. A failed replacement keeps
-	// every recovery point so the operator still has a usable fallback.
-	if (recoveryPath !== null) {
-		verifyDatabaseIntegrity(writer);
-		pruneSchemaBackups(databasePath, recoveryPath);
+const openInitializedDatabaseConnections = (databasePath: string, rootDir: string | undefined, quickCheck: boolean): DatabaseConnectionsType | null => {
+	if (databasePath === ':memory:' || !existsSync(databasePath)) {
+		return null;
 	}
 
-	const reader = databasePath === ':memory:' ? writer : new DatabaseSync(databasePath, {readOnly: true});
+	assertWorkspaceBinding(databasePath, rootDir);
+	if (existingSchemaVersion(databasePath) !== SCHEMA_VERSION || (quickCheck && !existingDatabasePassesQuickCheck(databasePath))) {
+		return null;
+	}
 
-	reader.exec('pragma foreign_keys = on');
-	reader.exec('pragma busy_timeout = 5000');
-	reader.exec('pragma mmap_size = 1073741824');
-	reader.exec('pragma cache_size = -32768');
-
-	return {writer, reader};
+	return openConnections(databasePath);
 };
+
+/**
+ * Performs write-side housekeeping on bootstrapped or lease-owned storage.
+ * @param connections - Active writer and reader.
+ * @param context - Working-copy and project identity.
+ */
+export const prepareBuildStorage = (connections: DatabaseConnectionsType, context: DatabaseOpenContextType): void => {
+	runSqliteOperation('database-maintenance', () => {
+		const {writer, reader} = connections;
+		pruneDeadArtifacts(writer);
+		ensureIdentity({writer, reader, context});
+		writer.exec(
+			`delete from generation
+			 where state = 'failed'
+			 or (state = 'building' and julianday(started_at) < julianday('now', '-1 hour'))`,
+		);
+		ensureStatistics(reader, writer);
+	});
+};
+
+export const openIndexStorage = (
+	databasePath: string,
+	context: DatabaseOpenContextType,
+	contender?: Readonly<{quickCheck: boolean}>,
+): DatabaseConnectionsType & Readonly<{owner: ProcessOwnerType | null}> =>
+	runSqliteOperation('database-open', () => {
+		const owner = databasePath === ':memory:' ? null : registerProcessOwner(databasePath);
+		let connections: DatabaseConnectionsType | null = null;
+		try {
+			if (contender !== undefined) {
+				connections = openInitializedDatabaseConnections(databasePath, context.rootDir, contender.quickCheck);
+			}
+			if (connections === null) {
+				connections = openDatabaseConnections(databasePath, context.rootDir);
+				prepareBuildStorage(connections, context);
+				ensureMetadata(connections.writer);
+				checkpointWal(connections.writer);
+			}
+			debug('database opened', {path: databasePath, projectId: context.projectId});
+			return {...connections, owner};
+		} catch (error) {
+			if (connections !== null && connections.writer !== connections.reader) {
+				connections.reader.close();
+			}
+			connections?.writer.close();
+			owner?.release();
+			throw error;
+		}
+	});
 
 /**
  * Opens one query-only connection after the execution worker initialized storage.

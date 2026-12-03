@@ -25,6 +25,8 @@ import {
 } from './databaseCommitTypes.ts';
 import {buildPersistence, checkpointAfterPublication} from './databaseCommitTelemetry.ts';
 import {adapterFromSingle} from './databaseSingleAdapter.ts';
+import {EMPTY_FACT_WRITE, type FactWriteMetricsType} from './databaseFactTypes.ts';
+import {runSqliteOperation} from './sqliteFailure.ts';
 
 const debug = debugFor('database');
 export type {AdapterCommitCountsType, AdapterCommitType, GenerationCommitInputType, MultiGenerationCommitInputType} from './databaseCommitTypes.ts';
@@ -93,19 +95,17 @@ const writeAdapter = (
 		mode: GenerationFactWriteModeType;
 		checkCancellation?: () => void;
 	}>,
-): Readonly<{
-	counts: AdapterCommitCountsType;
-	validation: GenerationFactsInputType | null;
-	changedPaths: readonly string[];
-	selectedRows: number;
-	deletedRows: number;
-	writtenRows: number;
-}> => {
+): FactWriteMetricsType &
+	Readonly<{
+		counts: AdapterCommitCountsType;
+		validation: GenerationFactsInputType | null;
+	}> => {
 	const {writer, generationId, adapter, mode, checkCancellation} = input;
 	checkCancellation?.();
 	if (adapter.coverage === 'absent') {
-		deleteAdapterRows(writer, generationId, adapter.adapterId, true);
-		return {counts: ZERO_COUNTS, validation: null, changedPaths: [], selectedRows: 0, deletedRows: 0, writtenRows: 0};
+		const startedAt = performance.now();
+		const deletedRows = runSqliteOperation('delete-facts', () => deleteAdapterRows(writer, generationId, adapter.adapterId, true));
+		return {...EMPTY_FACT_WRITE, counts: ZERO_COUNTS, validation: null, deletedRows, factDeletionMs: performance.now() - startedAt};
 	}
 
 	writeContents(writer, adapter.files, checkCancellation);
@@ -125,23 +125,21 @@ const writeAdapter = (
 		const write = writeGenerationFacts(writer, factsInput, mode, checkCancellation);
 
 		return {
+			...write,
 			counts: factCounts(write.counts),
 			validation: factsInput,
-			changedPaths: write.changedPaths,
-			selectedRows: write.selectedRows,
-			deletedRows: write.deletedRows,
-			writtenRows: write.writtenRows,
 		};
 	}
 
-	syncGenerationFiles({
+	const startedAt = performance.now();
+	const fileRows = syncGenerationFiles({
 		writer,
 		generationId,
 		files: adapter.files,
 		adapterId: adapter.adapterId,
 		...(checkCancellation === undefined ? {} : {checkCancellation}),
 	});
-	syncProjectContexts(writer, {
+	const {writtenRows, ...contextDeletion} = syncProjectContexts(writer, {
 		generationId,
 		adapterId: adapter.adapterId,
 		projects: adapter.projects,
@@ -149,12 +147,13 @@ const writeAdapter = (
 	});
 
 	return {
+		...EMPTY_FACT_WRITE,
+		...contextDeletion,
 		counts: adapter.counts,
 		validation: null,
-		changedPaths: [],
 		selectedRows: adapter.files.length + adapter.projects.length,
-		deletedRows: 0,
-		writtenRows: adapter.files.length + adapter.projects.length,
+		writtenRows: fileRows + writtenRows,
+		factInsertionMs: performance.now() - startedAt - contextDeletion.factDeletionMs,
 	};
 };
 
@@ -289,9 +288,14 @@ type CommitMeasurementsType = {
 	plannerStatisticsMs: number;
 	publicationStartedAt: number;
 	changedPaths: string[];
+	digestChangedPathCount: number;
+	cascadeAddedPathCount: number;
 	selectedRows: number;
 	deletedRows: number;
 	writtenRows: number;
+	rewriteSelectionMs: number;
+	factDeletionMs: number;
+	factInsertionMs: number;
 };
 
 const createCommitMeasurements = (): CommitMeasurementsType => ({
@@ -304,9 +308,14 @@ const createCommitMeasurements = (): CommitMeasurementsType => ({
 	plannerStatisticsMs: 0,
 	publicationStartedAt: 0,
 	changedPaths: [],
+	digestChangedPathCount: 0,
+	cascadeAddedPathCount: 0,
 	selectedRows: 0,
 	deletedRows: 0,
 	writtenRows: 0,
+	rewriteSelectionMs: 0,
+	factDeletionMs: 0,
+	factInsertionMs: 0,
 });
 
 const writeCommitTransaction = (
@@ -317,58 +326,75 @@ const writeCommitTransaction = (
 ): void => {
 	const {writer} = connection;
 	writer.exec('pragma defer_foreign_keys = on');
-	assertPublicationLease(connection, input.ownerId);
+	runSqliteOperation('acquire-build-lease', () => {
+		assertPublicationLease(connection, input.ownerId);
+	});
 	checkCancellation();
 
 	const insertionStartedAt = performance.now();
 
 	for (const adapterId of input.removedAdapterIds ?? []) {
 		checkCancellation();
-		deleteAdapterRows(writer, input.generationId, adapterId);
+		const startedAt = performance.now();
+		measurements.deletedRows += runSqliteOperation('delete-facts', () => deleteAdapterRows(writer, input.generationId, adapterId));
+		measurements.factDeletionMs += performance.now() - startedAt;
 	}
 
 	const mode: GenerationFactWriteModeType = input.mode ?? 'revise';
 	const written = input.adapters.map((adapter) => ({
 		adapter,
-		write: writeAdapter({writer, generationId: input.generationId, adapter, mode, checkCancellation}),
+		write: runSqliteOperation('insert-facts', () => writeAdapter({writer, generationId: input.generationId, adapter, mode, checkCancellation})),
 	}));
 
 	for (const entry of written) {
 		checkCancellation();
-		upsertAdapterRow(writer, {
-			generationId: input.generationId,
-			adapter: entry.adapter,
-			counts: entry.write.counts,
-			stages: entry.adapter.stages,
+		runSqliteOperation('insert-facts', () => {
+			upsertAdapterRow(writer, {
+				generationId: input.generationId,
+				adapter: entry.adapter,
+				counts: entry.write.counts,
+				stages: entry.adapter.stages,
+			});
 		});
-		measurements.changedPaths.push(...entry.write.changedPaths);
+		measurements.changedPaths = [...measurements.changedPaths, ...entry.write.changedPaths];
+		measurements.digestChangedPathCount += entry.write.digestChangedPathCount;
+		measurements.cascadeAddedPathCount += entry.write.cascadeAddedPathCount;
 		measurements.selectedRows += entry.write.selectedRows;
 		measurements.deletedRows += entry.write.deletedRows;
 		measurements.writtenRows += entry.write.writtenRows;
+		measurements.rewriteSelectionMs += entry.write.rewriteSelectionMs;
+		measurements.factDeletionMs += entry.write.factDeletionMs;
+		measurements.factInsertionMs += entry.write.factInsertionMs;
 	}
 	measurements.insertionMs = Math.round(performance.now() - insertionStartedAt);
 
 	const validations = written.map((entry) => entry.write.validation).filter((validation): validation is GenerationFactsInputType => validation !== null);
 	const countValidationStartedAt = performance.now();
-	validateAdapterCounts(writer, validations, checkCancellation);
+	runSqliteOperation('validate-facts', () => {
+		validateAdapterCounts(writer, validations, checkCancellation);
+	});
 	measurements.countValidationMs = Math.round(performance.now() - countValidationStartedAt);
 	const semanticValidationStartedAt = performance.now();
-	validateAdapterSemantics(writer, validations, checkCancellation);
+	runSqliteOperation('validate-facts', () => {
+		validateAdapterSemantics(writer, validations, checkCancellation);
+	});
 	measurements.semanticValidationMs = Math.round(performance.now() - semanticValidationStartedAt);
 	measurements.publicationStartedAt = performance.now();
-	const published = publishPhase(writer, {
-		generationId: input.generationId,
-		sourceHash: input.sourceHash,
-		configHash: input.configHash,
-		inputHash: input.inputHash,
-		startedAt: input.startedAt,
-		stages: {
-			...sumStages(input.adapters),
-			insertionMs: measurements.insertionMs,
-			verificationMs: measurements.countValidationMs + measurements.semanticValidationMs,
-		},
-		aggregateStages: persistedAdapterStages(writer, input.generationId),
-	});
+	const published = runSqliteOperation('publish', () =>
+		publishPhase(writer, {
+			generationId: input.generationId,
+			sourceHash: input.sourceHash,
+			configHash: input.configHash,
+			inputHash: input.inputHash,
+			startedAt: input.startedAt,
+			stages: {
+				...sumStages(input.adapters),
+				insertionMs: measurements.insertionMs,
+				verificationMs: measurements.countValidationMs + measurements.semanticValidationMs,
+			},
+			aggregateStages: persistedAdapterStages(writer, input.generationId),
+		}),
+	);
 	checkCancellation();
 
 	measurements.contentGcMs = published.contentGcMs;
@@ -415,17 +441,24 @@ export const commitAdapters = (connection: CommitConnectionType, input: MultiGen
 
 	const publicationCoreMs = Math.round(performance.now() - measurements.publicationStartedAt);
 	const completionMetadataStartedAt = performance.now();
-	writer.prepare('update generation set publication_ms = ? where id = ?').run(publicationCoreMs, input.generationId);
+	runSqliteOperation('publish', () => {
+		writer.prepare('update generation set publication_ms = ? where id = ?').run(publicationCoreMs, input.generationId);
+	});
 	measurements.publicationMetadataMs += Math.round(performance.now() - completionMetadataStartedAt);
 	const publicationCheckpoint = checkpointAfterPublication(writer);
 	const publicationMs = Math.round(performance.now() - measurements.publicationStartedAt);
 	const persistence = buildPersistence({
 		queueWaitMs: transactionTiming.queueWaitMs,
 		changedPathCount: measurements.changedPaths.length,
+		digestChangedPathCount: measurements.digestChangedPathCount,
+		cascadeAddedPathCount: measurements.cascadeAddedPathCount,
 		selectedRowCount: measurements.selectedRows,
 		deletedRowCount: measurements.deletedRows,
 		writtenRowCount: measurements.writtenRows,
 		insertionMs: measurements.insertionMs,
+		rewriteSelectionMs: Math.round(measurements.rewriteSelectionMs),
+		factDeletionMs: Math.round(measurements.factDeletionMs),
+		factInsertionMs: Math.round(measurements.factInsertionMs),
 		countValidationMs: measurements.countValidationMs,
 		semanticValidationMs: measurements.semanticValidationMs,
 		publicationMetadataMs: measurements.publicationMetadataMs,

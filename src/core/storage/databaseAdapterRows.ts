@@ -1,5 +1,6 @@
 import {type DatabaseSync} from 'node:sqlite';
 import {type AdapterCommitCountsType, type AdapterCommitType} from './databaseCommitTypes.ts';
+import {totalChanges} from './databaseRows.ts';
 
 /**
  * Deletes every row owned by one adapter within a generation.
@@ -11,8 +12,10 @@ import {type AdapterCommitCountsType, type AdapterCommitType} from './databaseCo
  * @param generationId - Generation whose adapter rows are removed.
  * @param adapterId - Adapter to remove.
  * @param preserveAdapterRow - Keep provenance so a touched absent adapter increments its revision.
+ * @returns Direct and cascaded row changes.
  */
-export const deleteAdapterRows = (writer: DatabaseSync, generationId: string, adapterId: string, preserveAdapterRow = false): void => {
+export const deleteAdapterRows = (writer: DatabaseSync, generationId: string, adapterId: string, preserveAdapterRow = false): number => {
+	const before = totalChanges(writer);
 	writer
 		.prepare(
 			`delete from file
@@ -34,6 +37,8 @@ export const deleteAdapterRows = (writer: DatabaseSync, generationId: string, ad
 			)
 			.run(generationId, adapterId);
 	}
+
+	return totalChanges(writer) - before;
 };
 
 /**

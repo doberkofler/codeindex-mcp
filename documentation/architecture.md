@@ -436,12 +436,20 @@ Status also reports the runtime compiler version beside the version declared by
 the project and whether the two majors drift. Drift is emitted once per observed
 runtime/declared pair.
 
-Generic `symbols` and `dependencies` artifacts are not written: they were never
-read and every row was derivable from published facts. A database open prunes
-those dead kinds and vacuums the reclaimed pages; adapter-owned kinds stay.
+Persistence telemetry breaks down `insertionMs` into fact rewrite selection,
+deletion (including cascades), and insertion/update work. It counts paths with
+changed fact digests separately from unchanged paths that need individual
+binding-origin repairs. Revisions retain surviving file and symbol identities
+so unchanged cross-file references stay in place. SQLite failures report the
+numeric extended code and a fixed operation name.
 
-WAL permits readers to continue while the single build owner writes. This is not
-a multi-writer design.
+Generic `symbols` and `dependencies` artifacts are not written: they were never
+read and every row was derivable from published facts. Write-side housekeeping
+prunes those dead kinds and vacuums the reclaimed pages; adapter-owned kinds stay.
+
+WAL lets readers keep serving the published revision while the build owner
+writes. Contenders on initialized storage defer write-side housekeeping until
+they acquire the build lease.
 
 The schema is versioned in source. On incompatibility, the database is moved aside
 as one schema-version backup and recreated. There are no in-place schema

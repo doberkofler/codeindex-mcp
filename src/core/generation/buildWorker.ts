@@ -14,7 +14,7 @@ import {buildFailureOf, type BuildFailureType, type BuildProjectContextType, run
 import {buildGeneration} from './buildGeneration.ts';
 import {executionContextOf} from './executionCancellation.ts';
 import {acquireOrObserveBuildLease, externalBuildReport} from './externalBuild.ts';
-import {createAdapterWatchPlans, mergeAdapterWatchPlans, watchPlansMatchTargets} from './adapterWatchPlans.ts';
+import {createAdapterWatchPlans, mergeAdapterWatchPlans} from './adapterWatchPlans.ts';
 import {type BuildProgressType} from './buildProgress.ts';
 
 const LEASE_RENEW_MS = 3000;
@@ -66,6 +66,7 @@ type BuildWorkerRequestType = Readonly<{
 	cancellationBuffer: SharedArrayBuffer;
 	startedAtEpoch?: number;
 	debug: boolean;
+	databaseContext?: DatabaseOpenContextType;
 }>;
 
 type BuildWorkerShutdownType = Readonly<{kind: 'code-index-shutdown'}>;
@@ -115,7 +116,12 @@ export const isBuildWorkerHostData = (value: unknown): value is BuildWorkerHostD
 };
 
 const isBuildWorkerRequest = (value: unknown): value is BuildWorkerRequestType =>
-	isRecord(value) && value['kind'] === 'code-index-build' && typeof value['id'] === 'number' && Number.isInteger(value['id']) && hasBuildFields(value);
+	isRecord(value) &&
+	value['kind'] === 'code-index-build' &&
+	typeof value['id'] === 'number' &&
+	Number.isInteger(value['id']) &&
+	hasBuildFields(value) &&
+	(value['databaseContext'] === undefined || isRecord(value['databaseContext']));
 
 const isShutdownMessage = (value: unknown): value is BuildWorkerShutdownType => isRecord(value) && value['kind'] === 'code-index-shutdown';
 
@@ -187,17 +193,6 @@ const databaseContextOf = (config: ConfigType, scans: readonly AdapterScanPlanTy
 	}),
 });
 
-const initializeWatchPlans = (database: IndexDatabase, config: ConfigType, adapters: AdapterSetType): readonly AdapterTargetType[] => {
-	const targets = adapterTargets(config, adapters);
-	const restored = database.getWatchPlans();
-
-	if (!watchPlansMatchTargets(restored, targets)) {
-		database.putWatchPlans(createAdapterWatchPlans(config, targets, null));
-	}
-
-	return targets;
-};
-
 const completeWatchPlans = (
 	database: IndexDatabase,
 	targets: readonly AdapterTargetType[],
@@ -217,6 +212,7 @@ const performBuild = async (
 	request: BuildRequestType,
 	adapters: AdapterSetType,
 	onProgress?: (progress: BuildProgressType) => void,
+	openContext?: DatabaseOpenContextType,
 ): Promise<BuildWorkerMessageType> => {
 	const sample = startProcessSample();
 	const executionContext = executionContextOf(request.cancellationBuffer);
@@ -233,9 +229,12 @@ const performBuild = async (
 
 	try {
 		debug('opening database');
-		database = runBuildStage('persistence', () => IndexDatabase.open(request.config.databasePath, databaseContextOf(request.config, scans)));
+		const candidate = runBuildStage('persistence', () =>
+			IndexDatabase.openForBuild(request.config.databasePath, openContext ?? databaseContextOf(request.config, scans)),
+		);
+		database = candidate;
 		debug('database opened');
-		const targets = initializeWatchPlans(database, request.config, adapters);
+		const targets = adapterTargets(request.config, adapters);
 		const requestedTargets = adapterTargetsForScope(targets, request.adapterIds);
 		const startedAt = performance.now();
 		const startedAtEpoch = request.startedAtEpoch ?? Date.now();
@@ -244,7 +243,7 @@ const performBuild = async (
 			requestedAdapterIds: requestedTargets.map((target) => target.adapter.id),
 			startedAt,
 			isCancelled: executionContext.isCancellationRequested,
-			tryAcquire: () => database?.tryAcquireBuildLease(request.ownerId, process.pid, BUILD_LEASE_TTL_MS) ?? false,
+			tryAcquire: () => runBuildStage('lease', () => candidate.tryAcquireBuildLease(request.ownerId, process.pid, BUILD_LEASE_TTL_MS)),
 		});
 		const externalReport = externalBuildReport(leaseOutcome, database, startedAtEpoch);
 
@@ -259,6 +258,9 @@ const performBuild = async (
 			onFailure: (failure, error): void => {
 				debug('build lease renewal skipped', {failure, message: error instanceof Error ? error.message : null});
 			},
+		});
+		runBuildStage('persistence', () => {
+			candidate.prepareBuildStorage();
 		});
 		const report = await buildGeneration({
 			config: request.config,
@@ -277,7 +279,7 @@ const performBuild = async (
 			},
 			...(onProgress === undefined ? {} : {onProgress}),
 		});
-		const watchPlans = completeWatchPlans(database, targets, watchPlanUpdates, report.outcome);
+		const watchPlans = runBuildStage('persistence', () => completeWatchPlans(candidate, targets, watchPlanUpdates, report.outcome));
 		debug('build complete', {generationId: report.generationId, reused: report.reused, durationMs: report.durationMs});
 		return {
 			ok: true,
@@ -317,25 +319,16 @@ const disposeAdapters = (adapters: AdapterSetType | null): void => {
 	}
 };
 
-const initializeStorage = (request: BuildWorkerInitializeRequestType, adapters: AdapterSetType): void => {
-	let database: IndexDatabase | undefined;
-
+const initializeStorage = async (request: BuildWorkerInitializeRequestType, adapters: Promise<AdapterSetType>): Promise<void> => {
+	let result: BuildWorkerInitializeResultType;
 	try {
-		database = IndexDatabase.open(request.config.databasePath, request.context);
-		initializeWatchPlans(database, request.config, adapters);
-		const result: BuildWorkerInitializeResultType = {kind: 'code-index-initialize-result', id: request.id, ok: true};
-		parentPort?.postMessage(result);
+		await adapters;
+		IndexDatabase.openForBuild(request.config.databasePath, request.context, true).close();
+		result = {kind: 'code-index-initialize-result', id: request.id, ok: true};
 	} catch (error) {
-		const result: BuildWorkerInitializeResultType = {
-			kind: 'code-index-initialize-result',
-			id: request.id,
-			ok: false,
-			failure: buildFailureOf(error, 'persistence'),
-		};
-		parentPort?.postMessage(result);
-	} finally {
-		database?.close();
+		result = {kind: 'code-index-initialize-result', id: request.id, ok: false, failure: buildFailureOf(error, 'persistence')};
 	}
+	parentPort?.postMessage(result);
 };
 
 export const runBuildWorker = async (data: BuildWorkerDataType): Promise<BuildWorkerMessageType> => {
@@ -395,9 +388,14 @@ export const runBuildWorkerHost = async (data: BuildWorkerHostDataType): Promise
 			adapters ??= await adaptersPromise;
 			postResult(
 				request.id,
-				await performBuild(request, adapters, (progress) => {
-					postProgress(request.id, progress);
-				}),
+				await performBuild(
+					request,
+					adapters,
+					(progress) => {
+						postProgress(request.id, progress);
+					},
+					request.databaseContext,
+				),
 			);
 		} catch (error) {
 			postResult(request.id, {ok: false, failure: buildFailureOf(error, 'worker')});
@@ -409,21 +407,6 @@ export const runBuildWorkerHost = async (data: BuildWorkerHostDataType): Promise
 
 			resolveDone(true);
 			debug('build request complete', {id: request.id});
-		}
-	};
-
-	const initialize = async (request: BuildWorkerInitializeRequestType): Promise<void> => {
-		try {
-			adapters ??= await adaptersPromise;
-			initializeStorage(request, adapters);
-		} catch (error) {
-			const result: BuildWorkerInitializeResultType = {
-				kind: 'code-index-initialize-result',
-				id: request.id,
-				ok: false,
-				failure: buildFailureOf(error, 'persistence'),
-			};
-			parentPort?.postMessage(result);
 		}
 	};
 
@@ -464,7 +447,7 @@ export const runBuildWorkerHost = async (data: BuildWorkerHostDataType): Promise
 		}
 
 		if (isInitializeRequest(value)) {
-			void initialize(value);
+			void initializeStorage(value, adaptersPromise);
 		}
 	};
 

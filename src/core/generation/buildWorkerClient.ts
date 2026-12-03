@@ -70,10 +70,15 @@ const BuildCheckpointSchema = z.object({
 const BuildPersistenceSchema = z.object({
 	queueWaitMs: z.number(),
 	changedPathCount: z.number(),
+	digestChangedPathCount: z.number().int().nonnegative(),
+	cascadeAddedPathCount: z.number().int().nonnegative(),
 	selectedRowCount: z.number(),
 	deletedRowCount: z.number(),
 	writtenRowCount: z.number(),
 	insertionMs: z.number(),
+	rewriteSelectionMs: z.number().int().nonnegative(),
+	factDeletionMs: z.number().int().nonnegative(),
+	factInsertionMs: z.number().int().nonnegative(),
 	countValidationMs: z.number(),
 	semanticValidationMs: z.number(),
 	publicationMetadataMs: z.number(),
@@ -330,5 +335,5 @@ export const runBuildWorkerThread = async (
 
 	const failure = isRecord(state.message) ? buildFailureFromWorkerPayload(state.message['failure']) : null;
 
-	throw new BuildFailureEnvelopeError(failure ?? {outcome: 'failed', cause: 'worker', stage: 'worker', errno: null, project, adapter: null});
+	throw new BuildFailureEnvelopeError(failure ?? workerFailureOf(new Error('Malformed build worker response'), project));
 };

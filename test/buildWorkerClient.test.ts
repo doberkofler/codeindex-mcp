@@ -45,10 +45,15 @@ const report = {
 	persistence: {
 		queueWaitMs: 0,
 		changedPathCount: 1,
+		digestChangedPathCount: 1,
+		cascadeAddedPathCount: 0,
 		selectedRowCount: 2,
 		deletedRowCount: 0,
 		writtenRowCount: 2,
 		insertionMs: 1,
+		rewriteSelectionMs: 0,
+		factDeletionMs: 0,
+		factInsertionMs: 1,
 		countValidationMs: 1,
 		semanticValidationMs: 1,
 		publicationMetadataMs: 1,
@@ -135,7 +140,42 @@ describe('build worker client', () => {
 			),
 		).rejects.toThrow('Index build failed (source-read at scan, EACCES, root (tsconfig.json))');
 	});
+});
 
+describe('SQLite worker failures', () => {
+	it('preserves an extended SQLite code and bounded operation through a wrapped worker failure', async () => {
+		const failureModule = new URL('../src/core/generation/buildFailure.ts', import.meta.url).href;
+		const sqliteModule = new URL('../src/core/storage/sqliteFailure.ts', import.meta.url).href;
+		const result = runWorkerScript(`
+			import {DatabaseSync} from 'node:sqlite';
+			import {parentPort} from 'node:worker_threads';
+			import {buildFailureOf} from ${JSON.stringify(failureModule)};
+			import {runSqliteOperation} from ${JSON.stringify(sqliteModule)};
+			const db = new DatabaseSync(':memory:');
+			db.exec('create table confidential (value text unique); insert into confidential values (\\'duplicate\\')');
+			try {
+				runSqliteOperation('insert-facts', () => {
+					try {
+						db.exec('insert into confidential values (\\'duplicate\\')');
+					} catch (cause) {
+						throw new Error('inserting /private/source.ts failed', {cause});
+					}
+				});
+			} catch (error) {
+				parentPort?.postMessage({ok: false, failure: buildFailureOf(error, 'persistence')});
+			} finally {
+				db.close();
+			}
+		`);
+
+		await expect(result).rejects.toMatchObject({
+			message: 'Index build failed (persistence at persistence, ERR_SQLITE_ERROR, SQLite 2067, insert-facts)',
+			failure: {sqliteCode: 2067, sqliteOperation: 'insert-facts'},
+		});
+	});
+});
+
+describe('worker report validation', () => {
 	it('rejects every report field with a non-numeric or non-boolean value', async () => {
 		const fields = [
 			'generationId',

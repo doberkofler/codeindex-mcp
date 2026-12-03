@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = '19';
+export const SCHEMA_VERSION = '20';
 
 export const SCHEMA_SQL = `
 pragma foreign_keys = on;
@@ -367,6 +367,7 @@ create index if not exists occurrence_by_extent on occurrence (generation_key, f
 create index if not exists occurrence_by_enclosing on occurrence (generation_key, enclosing_symbol_key);
 
 create index if not exists definition_site_by_path on definition_site (generation_key, file_key, first_in_symbol, start_offset, symbol_id_order);
+create index if not exists definition_site_by_symbol on definition_site (symbol_key);
 
 create index if not exists dependency_by_target_identifier on dependency_edge (generation_key, target_identifier, source_file_key);
 create index if not exists dependency_by_target on dependency_edge (generation_key, target_file_key, source_file_key);

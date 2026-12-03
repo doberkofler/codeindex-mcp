@@ -213,7 +213,7 @@ const withIndex = async (
 		json: options.json === true,
 	});
 	const logger = createLogger({minimumLevel: config.logLevel});
-	const database = IndexDatabase.open(config.databasePath, {
+	const databaseContext = {
 		rootDir: config.rootDir,
 		projectId: config.projectId,
 		projects: configuredAdapters(config).map((adapter) => ({
@@ -222,7 +222,8 @@ const withIndex = async (
 			projectFilePath: adapter.projectFilePath,
 		})),
 		vcs: readVcsProvenance(config.rootDir),
-	});
+	};
+	const database = IndexDatabase.openForBuild(config.databasePath, databaseContext, true);
 	const analytics = createAnalyticsRecorder({
 		enabled: config.analyticsEnabled,
 		path: config.analyticsPath,
@@ -235,6 +236,7 @@ const withIndex = async (
 		...(context.workerEntry === undefined ? {} : {workerEntry: context.workerEntry}),
 		analytics,
 		watch: false,
+		databaseContext,
 		adapters: adapters.adapters,
 		adapterDescriptors: adapters.descriptors,
 	});

@@ -2,12 +2,13 @@ import {type DatabaseSync} from 'node:sqlite';
 import {type BuildLeaseType} from '../model.ts';
 import {asNumber, asString} from './databaseRows.ts';
 import {transaction} from './databaseTransaction.ts';
+import {runSqliteOperation, sqliteFailureOf} from './sqliteFailure.ts';
 
 /** Default lifetime of one build lease. */
 export const BUILD_LEASE_TTL_MS = 10_000;
 
-/** Short wait used by opportunistic heartbeat renewal. */
-const LEASE_RENEW_BUSY_TIMEOUT_MS = 250;
+/** Short writer wait before the lease observer resumes polling. */
+const LEASE_BUSY_TIMEOUT_MS = 250;
 
 const toLease = (row: Readonly<Record<string, unknown>>): BuildLeaseType => ({
 	projectId: asString(row, 'project_id'),
@@ -18,20 +19,9 @@ const toLease = (row: Readonly<Record<string, unknown>>): BuildLeaseType => ({
 	expiresAt: asString(row, 'expires_at'),
 });
 
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null;
-
-const sqliteErrcode = (error: unknown): number | null => {
-	if (!isRecord(error)) {
-		return null;
-	}
-
-	const code = error['errcode'];
-	return typeof code === 'number' ? code : null;
-};
-
 const isBusyOrLocked = (error: unknown): boolean => {
-	const code = sqliteErrcode(error);
-	return code !== null && ((code & 255) === 5 || (code & 255) === 6);
+	const code = (sqliteFailureOf(error).sqliteCode ?? 0) & 255;
+	return code === 5 || code === 6;
 };
 
 const writeHeartbeat = (writer: DatabaseSync, input: Readonly<{projectId: string; ownerId: string; ttlMs: number}>): boolean => {
@@ -61,6 +51,9 @@ export const readLease = (reader: DatabaseSync, projectId: string): BuildLeaseTy
 	return row === undefined ? null : toLease(row);
 };
 
+const isHeldByOther = (lease: BuildLeaseType | null, ownerId: string, now: number): boolean =>
+	lease !== null && lease.ownerId !== ownerId && Date.parse(lease.expiresAt) > now;
+
 /**
  * Acquires or renews the single build lease.
  *
@@ -68,20 +61,19 @@ export const readLease = (reader: DatabaseSync, projectId: string): BuildLeaseTy
  * @param input - Project, owner, process, and lease lifetime.
  * @returns True when this owner may build.
  */
-export const acquireLease = (writer: DatabaseSync, input: Readonly<{projectId: string; ownerId: string; processId: number; ttlMs: number}>): boolean => {
-	const now = Date.now();
-	const nowIso = new Date(now).toISOString();
-	const expiresAt = new Date(now + input.ttlMs).toISOString();
+const acquireInsideTransaction = (writer: DatabaseSync, input: Readonly<{projectId: string; ownerId: string; processId: number; ttlMs: number}>): boolean => {
 	let acquired = false;
-
 	transaction(writer, () => {
-		const existing = writer.prepare('select * from build_lease where project_id = ?').get(input.projectId);
+		const now = Date.now();
+		const nowIso = new Date(now).toISOString();
+		const expiresAt = new Date(now + input.ttlMs).toISOString();
+		const existing = readLease(writer, input.projectId);
 
-		if (existing !== undefined && asString(existing, 'owner_id') !== input.ownerId && Date.parse(asString(existing, 'expires_at')) > now) {
+		if (isHeldByOther(existing, input.ownerId, now)) {
 			return;
 		}
 
-		const acquiredAt = existing === undefined || asString(existing, 'owner_id') !== input.ownerId ? nowIso : asString(existing, 'acquired_at');
+		const acquiredAt = existing?.ownerId === input.ownerId ? existing.acquiredAt : nowIso;
 		writer
 			.prepare(
 				`insert into build_lease (project_id, owner_id, process_id, acquired_at, heartbeat_at, expires_at)
@@ -100,6 +92,25 @@ export const acquireLease = (writer: DatabaseSync, input: Readonly<{projectId: s
 	return acquired;
 };
 
+export const acquireLease = (writer: DatabaseSync, input: Readonly<{projectId: string; ownerId: string; processId: number; ttlMs: number}>): boolean =>
+	runSqliteOperation('acquire-build-lease', () => {
+		try {
+			// A live owner can be observed through WAL without even attempting a write.
+			if (isHeldByOther(readLease(writer, input.projectId), input.ownerId, Date.now())) {
+				return false;
+			}
+
+			// An expired visible lease can still be held by a publication transaction.
+			return withBusyTimeout(writer, LEASE_BUSY_TIMEOUT_MS, () => acquireInsideTransaction(writer, input));
+		} catch (error) {
+			if (isBusyOrLocked(error)) {
+				return false;
+			}
+
+			throw error;
+		}
+	});
+
 /**
  * Opportunistically renews the lease without blocking the caller.
  *
@@ -113,7 +124,7 @@ export const acquireLease = (writer: DatabaseSync, input: Readonly<{projectId: s
  */
 export const renewLease = (writer: DatabaseSync, input: Readonly<{projectId: string; ownerId: string; ttlMs: number}>): boolean => {
 	try {
-		return withBusyTimeout(writer, LEASE_RENEW_BUSY_TIMEOUT_MS, () => writeHeartbeat(writer, input));
+		return withBusyTimeout(writer, LEASE_BUSY_TIMEOUT_MS, () => writeHeartbeat(writer, input));
 	} catch (error) {
 		if (isBusyOrLocked(error)) {
 			return false;

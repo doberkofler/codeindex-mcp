@@ -34,13 +34,24 @@ const cleanup = (): void => {
 describe('integer-key storage schema', () => {
 	afterEach(cleanup);
 
+	it('uses an indexed lookup when a symbol delete checks its definition sites', () => {
+		const {database} = open();
+		try {
+			expect(database.explainQueryPlan('delete from symbol where symbol_key = ?', [1])).toContain(
+				'SEARCH definition_site USING COVERING INDEX definition_site_by_symbol (symbol_key=?)',
+			);
+		} finally {
+			database.close();
+		}
+	});
+
 	it('uses the single coordinated schema bump and narrow child relationships', () => {
 		const {database, databasePath} = open();
 		database.close();
 		const reader = new DatabaseSync(databasePath, {readOnly: true});
 
 		try {
-			expect(SCHEMA_VERSION).toBe('19');
+			expect(SCHEMA_VERSION).toBe('20');
 			expect(columnsOf(reader, 'generation')).toStrictEqual(expect.arrayContaining(['generation_key', 'id']));
 			expect(columnsOf(reader, 'generation_adapter')).toStrictEqual(expect.arrayContaining(['generation_key', 'revision']));
 			expect(columnsOf(reader, 'file')).toStrictEqual(expect.arrayContaining(['file_key', 'generation_key', 'path']));

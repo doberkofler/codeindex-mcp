@@ -35,9 +35,11 @@ const doubles = vi.hoisted(() => {
 		createLogger: vi.fn<(options: unknown) => typeof logger>((): typeof logger => logger),
 		createCodeIndex: vi.fn<(...args: unknown[]) => typeof index>((): typeof index => index),
 		createAnalyticsRecorder: vi.fn<(...args: unknown[]) => typeof analytics>((): typeof analytics => analytics),
-		databaseOpen: vi.fn<(...args: unknown[]) => {getWorkingCopy: () => {id: string} | undefined}>((): {getWorkingCopy: () => {id: string} | undefined} => ({
-			getWorkingCopy: () => ({id: 'working-copy'}),
-		})),
+		databaseOpenForBuild: vi.fn<(...args: unknown[]) => {getWorkingCopy: () => {id: string} | undefined}>(
+			(): {getWorkingCopy: () => {id: string} | undefined} => ({
+				getWorkingCopy: () => ({id: 'working-copy'}),
+			}),
+		),
 		readVcsProvenance: vi.fn<(...args: unknown[]) => unknown>((): unknown => ({available: false})),
 		buildAnalyticsDashboard: vi.fn<(path: string, window: string) => AnalyticsDashboardType>(
 			(_path: string, window: string): AnalyticsDashboardType => ({window}) as unknown as AnalyticsDashboardType,
@@ -49,7 +51,7 @@ vi.mock(import('../src/core/analytics/recorder.ts'), () => ({createAnalyticsReco
 vi.mock(import('../src/core/analytics/dashboard.ts'), () => ({buildAnalyticsDashboard: doubles.buildAnalyticsDashboard}));
 vi.mock(import('../src/core/generation/codeIndex.ts'), () => ({createCodeIndex: doubles.createCodeIndex}) as unknown as never);
 vi.mock(import('../src/core/logging/logger.ts'), () => ({createLogger: doubles.createLogger}));
-vi.mock(import('../src/core/storage/database.ts'), () => ({IndexDatabase: {open: doubles.databaseOpen}}) as unknown as never);
+vi.mock(import('../src/core/storage/database.ts'), () => ({IndexDatabase: {openForBuild: doubles.databaseOpenForBuild}}) as unknown as never);
 vi.mock(import('../src/adapters/vcs/vcsProvenance.ts'), () => ({readVcsProvenance: doubles.readVcsProvenance}) as unknown as never);
 
 const config: ConfigType = {
@@ -159,7 +161,7 @@ describe('console service wiring', () => {
 
 	beforeEach(() => {
 		vi.resetAllMocks();
-		doubles.databaseOpen.mockReturnValue({getWorkingCopy: () => ({id: 'working-copy'})});
+		doubles.databaseOpenForBuild.mockReturnValue({getWorkingCopy: () => ({id: 'working-copy'})});
 		doubles.createLogger.mockReturnValue(doubles.logger);
 		doubles.createCodeIndex.mockReturnValue(doubles.index);
 		doubles.createAnalyticsRecorder.mockReturnValue(doubles.analytics);
@@ -181,7 +183,7 @@ describe('console service wiring', () => {
 	it('opens the database, analytics, and watched index with resolved configuration', () => {
 		service = openService({logger: doubles.logger});
 
-		expect(doubles.databaseOpen).toHaveBeenCalledWith(config.databasePath, {
+		const databaseContext = {
 			rootDir: config.rootDir,
 			projectId: config.projectId,
 			projects: [
@@ -192,7 +194,8 @@ describe('console service wiring', () => {
 				},
 			],
 			vcs: {available: false},
-		});
+		};
+		expect(doubles.databaseOpenForBuild).toHaveBeenCalledWith(config.databasePath, databaseContext, true);
 		expect(doubles.createAnalyticsRecorder).toHaveBeenCalledWith({
 			enabled: true,
 			path: config.analyticsPath,
@@ -204,6 +207,7 @@ describe('console service wiring', () => {
 		expect(doubles.createCodeIndex).toHaveBeenCalledWith(config, expect.anything(), doubles.logger, {
 			analytics: doubles.analytics,
 			watch: true,
+			databaseContext,
 			adapters: [{...typeScriptExtractor, version: '9.9.9'}],
 		});
 		expect(doubles.index.start).toHaveBeenCalledWith();
@@ -260,7 +264,7 @@ let jobService: ConsoleService | undefined;
 
 const resetJobs = (): void => {
 	vi.resetAllMocks();
-	doubles.databaseOpen.mockReturnValue({getWorkingCopy: () => ({id: 'working-copy'})});
+	doubles.databaseOpenForBuild.mockReturnValue({getWorkingCopy: () => ({id: 'working-copy'})});
 	doubles.createLogger.mockReturnValue(doubles.logger);
 	doubles.createCodeIndex.mockReturnValue(doubles.index);
 	doubles.createAnalyticsRecorder.mockReturnValue(doubles.analytics);

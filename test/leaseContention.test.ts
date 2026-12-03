@@ -5,6 +5,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from '@modelcontextprotocol/client';
 import {afterEach, describe, expect, it} from 'vitest';
+import {verifyPublishedIndex} from '../src/core/generation/verifyIndex.ts';
+import {IndexDatabase} from '../src/core/storage/database.ts';
 import {type EnvelopeType, textOf} from './helpers/mcpConnection.ts';
 import {type ProcessExitType, TappedStdioTransport} from './helpers/tappedStdioTransport.ts';
 
@@ -14,6 +16,7 @@ const WAIT_TIMEOUT_MS = 30_000;
 const HEARTBEAT_WINDOW_MS = 3500;
 const EXTENDED_LEASE_MS = 60_000;
 const LEGACY_OBSERVER_WINDOW_MS = 15_500;
+const WRITER_TIMEOUT_WINDOW_MS = 5500;
 const FIXTURE_FILE_COUNT = 1200;
 const SOURCE_FILES = 4;
 const CONTENTION_SYMBOL = 'leaseContention1199';
@@ -51,6 +54,7 @@ type ProcessType = Readonly<{
 type GenerationStateType = Readonly<{id: string; state: string}>;
 
 type LiveBuildType = Readonly<{owner: ProcessType; pid: number; lease: LeaseType}>;
+type PublicationSeedType = Readonly<{generationId: string; revision: number; symbolId: string}>;
 
 const envelopeOf = (result: Readonly<{content: readonly {type: string; text?: string}[]}>): EnvelopeType => JSON.parse(textOf(result)) as EnvelopeType;
 
@@ -185,53 +189,22 @@ const generationRows = (inspector: DatabaseSync): readonly GenerationStateType[]
 
 const publishedRows = (inspector: DatabaseSync): readonly GenerationStateType[] => generationRows(inspector).filter((row) => row.state === 'published');
 
-const generationCountOf = (inspector: DatabaseSync, table: string, generationId: string): number => {
-	const row = inspector
-		.prepare(
-			table === 'dependency_binding'
-				? `select count(*) as total from dependency_binding b
-					 join dependency_edge e on e.edge_key = b.edge_key
-					 where e.generation_key = (select generation_key from generation where id = ?)`
-				: `select count(*) as total from ${table}
-					 where generation_key = (select generation_key from generation where id = ?)`,
-		)
-		.get(generationId);
-
-	return row === undefined ? 0 : Number(row['total']);
-};
-
 const assertPublishedGenerationConsistent = (inspector: DatabaseSync, generationId: string): void => {
-	const row = inspector
-		.prepare(
-			'select file_count, symbol_count, occurrence_count, dependency_edge_count, dependency_binding_count, diagnostic_count from generation where id = ?',
-		)
-		.get(generationId);
-
-	if (row === undefined) {
-		throw new Error(`Missing generation ${generationId}`);
+	const databasePath = inspector.location();
+	if (databasePath === null) {
+		throw new Error('Expected file-backed storage');
 	}
 
-	expect({
-		files: generationCountOf(inspector, 'file', generationId),
-		symbols: generationCountOf(inspector, 'symbol', generationId),
-		occurrences: generationCountOf(inspector, 'occurrence', generationId),
-		dependencyEdges: generationCountOf(inspector, 'dependency_edge', generationId),
-		dependencyBindings: generationCountOf(inspector, 'dependency_binding', generationId),
-		diagnostics: generationCountOf(inspector, 'diagnostic', generationId),
-	}).toStrictEqual({
-		files: row['file_count'],
-		symbols: row['symbol_count'],
-		occurrences: row['occurrence_count'],
-		dependencyEdges: row['dependency_edge_count'],
-		dependencyBindings: row['dependency_binding_count'],
-		diagnostics: row['diagnostic_count'],
-	});
-};
-
-const assertIntegrity = (inspector: DatabaseSync): void => {
-	const rows = inspector.prepare('pragma integrity_check').all();
-
-	expect(rows.map((row) => String(row['integrity_check']))).toStrictEqual(['ok']);
+	const database = IndexDatabase.openReadOnly(databasePath);
+	try {
+		const published = database.getPublishedGeneration();
+		if (published === null) {
+			throw new Error('Expected a published generation');
+		}
+		expect(verifyPublishedIndex(database, published)).toMatchObject({generationId, integrity: 'ok', metadataMatches: true});
+	} finally {
+		database.close();
+	}
 };
 
 const writeContentionSources = (workspace: WorkspaceType): void => {
@@ -243,7 +216,7 @@ const writeContentionSources = (workspace: WorkspaceType): void => {
 	}
 };
 
-const seedPublication = async (workspace: WorkspaceType): Promise<Readonly<{generationId: string; revision: number; symbolId: string}>> => {
+const seedPublication = async (workspace: WorkspaceType): Promise<PublicationSeedType> => {
 	const process = await openProcess(workspace);
 
 	try {
@@ -259,6 +232,19 @@ const seedPublication = async (workspace: WorkspaceType): Promise<Readonly<{gene
 	} finally {
 		await process.stop();
 	}
+};
+
+const assertContenderReadsUntilCommit = async (reader: ProcessType, seed: PublicationSeedType, transactionStartedAt: number): Promise<void> => {
+	const waiting = await waitForStatus(
+		reader.client,
+		(status) => status.refresh === 'building' && status.lease?.ownerId === 'publication-owner',
+		'contender reading during publication',
+	);
+	expect(waiting).toMatchObject({ready: true, generationId: seed.generationId, revision: seed.revision});
+	const symbols = await symbolsOf(reader.client, 'formatUser');
+	expect(symbols.map(({symbolId}) => symbolId)).toContain(seed.symbolId);
+	await delay(Math.max(0, WRITER_TIMEOUT_WINDOW_MS - (performance.now() - transactionStartedAt)));
+	await expect(statusOf(reader.client)).resolves.toMatchObject({refresh: 'building', revision: seed.revision});
 };
 
 const startFrozenOwner = async (workspace: WorkspaceType, inspector: DatabaseSync): Promise<LiveBuildType> => {
@@ -333,7 +319,6 @@ const killOwnerAndAssertNoPublication = async (live: LiveBuildType, inspector: D
 
 	expect(publishedRows(inspector)).toStrictEqual([{id: generationId, state: 'published'}]);
 	expect(generationRows(inspector)).toStrictEqual([{id: generationId, state: 'published'}]);
-	assertIntegrity(inspector);
 	assertPublishedGenerationConsistent(inspector, generationId);
 
 	return deadLease;
@@ -390,7 +375,6 @@ const assertTakeoverPublication = async (
 	expect(publishedRows(inspector)).toStrictEqual([{id: takeoverGeneration, state: 'published'}]);
 	expect(generationRows(inspector)).toStrictEqual([{id: takeoverGeneration, state: 'published'}]);
 	expect(leaseRows(inspector)).toStrictEqual([]);
-	assertIntegrity(inspector);
 	assertPublishedGenerationConsistent(inspector, takeoverGeneration);
 };
 
@@ -410,6 +394,40 @@ describe('build lease contention', () => {
 		reader = undefined;
 		inspector = undefined;
 		workspace = undefined;
+	});
+
+	it('starts a contender and serves the published revision while the owner holds the writer lock', async () => {
+		workspace = createWorkspace();
+		const seed = await seedPublication(workspace);
+		const database = inspectorOf(workspace);
+		inspector = database;
+		const heldAt = new Date();
+		database.prepare('insert into build_lease values (?, ?, ?, ?, ?, ?)').run(
+			// Use the same project identity the MCP configuration derives.
+			String(database.prepare('select id from indexed_project').get()?.['id']),
+			'publication-owner',
+			process.pid,
+			heldAt.toISOString(),
+			heldAt.toISOString(),
+			new Date(heldAt.getTime() + WRITER_TIMEOUT_WINDOW_MS / 2).toISOString(),
+		);
+		database.exec('begin immediate');
+
+		try {
+			const transactionStartedAt = performance.now();
+			database.prepare('update generation set revision = revision + 1 where id = ?').run(seed.generationId);
+			database.exec('update generation_adapter set revision = revision + 1');
+			reader = await openProcess(workspace);
+			await assertContenderReadsUntilCommit(reader, seed, transactionStartedAt);
+			database.exec('commit');
+		} finally {
+			if (database.isTransaction) {
+				database.exec('rollback');
+			}
+		}
+
+		await waitForStatus(reader.client, (status) => status.refresh === 'current' && status.revision === seed.revision + 1, 'contender observing publication');
+		expect(reader.transport.stderr).not.toContain('refresh_failed');
 	});
 
 	it('keeps one owner, serves readers, and takes over an expired dead lease without a half publication', async () => {
@@ -476,7 +494,6 @@ describe('build lease contention', () => {
 		expect(generationRows(database)).toStrictEqual([{id: seed.generationId, state: 'published'}]);
 		await waitFor('owner lease release', () => (leaseRows(database).length === 0 ? true : null));
 		expect(reader.transport.stderr).not.toContain('refresh_failed');
-		assertIntegrity(database);
 		assertPublishedGenerationConsistent(database, seed.generationId);
 	});
 });

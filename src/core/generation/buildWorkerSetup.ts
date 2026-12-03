@@ -41,6 +41,7 @@ export const buildWorkerOf = (
 		worker: new PersistentBuildWorker({
 			workerEntry: entry,
 			descriptors: adapterSet.descriptors,
+			...(options.databaseContext === undefined ? {} : {databaseContext: options.databaseContext}),
 			debug: debug.enabled,
 			idleMs: options.buildWorkerIdleMs ?? config.buildWorkerIdleMs ?? 60_000,
 			maxProcessTreeRssBytes: options.buildWorkerMaxRssBytes ?? config.buildWorkerMaxRssBytes ?? 2 * 1024 * 1024 * 1024,

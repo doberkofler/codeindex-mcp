@@ -79,10 +79,15 @@ export type BuildCheckpointType = Readonly<{
 export type BuildPersistenceType = Readonly<{
 	readonly queueWaitMs: number;
 	readonly changedPathCount: number;
+	readonly digestChangedPathCount: number;
+	readonly cascadeAddedPathCount: number;
 	readonly selectedRowCount: number;
 	readonly deletedRowCount: number;
 	readonly writtenRowCount: number;
 	readonly insertionMs: number;
+	readonly rewriteSelectionMs: number;
+	readonly factDeletionMs: number;
+	readonly factInsertionMs: number;
 	readonly countValidationMs: number;
 	readonly semanticValidationMs: number;
 	readonly publicationMetadataMs: number;

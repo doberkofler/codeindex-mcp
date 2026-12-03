@@ -49,7 +49,7 @@ const doubles = vi.hoisted(() => {
 		createAnalyticsRecorder: vi.fn<(options: unknown) => typeof analytics>(() => analytics),
 		createCodeIndex: vi.fn<(...args: unknown[]) => typeof index>(() => index),
 		buildMcpServer: vi.fn<(...args: unknown[]) => typeof mcpServer>(() => mcpServer),
-		databaseOpen: vi.fn<(...args: unknown[]) => typeof database>(() => database),
+		databaseOpenForBuild: vi.fn<(...args: unknown[]) => typeof database>(() => database),
 		databaseOpenReadOnly: vi.fn<(...args: unknown[]) => typeof database>(() => database),
 		buildWorkerOf: vi.fn<() => Readonly<{entry: string | null; worker: typeof buildWorker | null}>>(() => ({entry: null, worker: null})),
 		readVcsProvenance: vi.fn<(...args: unknown[]) => {available: boolean}>(() => ({available: false})),
@@ -85,7 +85,7 @@ vi.mock(import('../src/core/logging/logger.ts'), () => ({createLogger: doubles.c
 vi.mock(import('../src/transports/mcp/buildMcpServer.ts'), () => ({buildMcpServer: doubles.buildMcpServer}) as unknown as never);
 vi.mock(
 	import('../src/core/storage/database.ts'),
-	() => ({IndexDatabase: {open: doubles.databaseOpen, openReadOnly: doubles.databaseOpenReadOnly}}) as unknown as never,
+	() => ({IndexDatabase: {openForBuild: doubles.databaseOpenForBuild, openReadOnly: doubles.databaseOpenReadOnly}}) as unknown as never,
 );
 vi.mock(import('../src/adapters/vcs/vcsProvenance.ts'), () => ({readVcsProvenance: doubles.readVcsProvenance}) as unknown as never);
 vi.mock(import('../src/adapters/loader.ts'), () => ({loadConfiguredAdapters: doubles.loadAdapters}) as unknown as never);
@@ -156,7 +156,7 @@ const resetRuntime = (): void => {
 	doubles.createAnalyticsRecorder.mockReturnValue(doubles.analytics);
 	doubles.createCodeIndex.mockReturnValue(doubles.index);
 	doubles.buildMcpServer.mockReturnValue(doubles.mcpServer);
-	doubles.databaseOpen.mockReturnValue(doubles.database);
+	doubles.databaseOpenForBuild.mockReturnValue(doubles.database);
 	doubles.databaseOpenReadOnly.mockReturnValue(doubles.database);
 	doubles.buildWorkerOf.mockReturnValue({entry: null, worker: null});
 	doubles.readVcsProvenance.mockReturnValue({available: false});
@@ -197,7 +197,7 @@ describe('MCP server startup', () => {
 		expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining('codeindex-mcp'));
 		expect(doubles.loadConfig).toHaveBeenCalledWith(process.env);
 		expect(doubles.createLogger).toHaveBeenCalledWith({minimumLevel: 'error'});
-		expect(doubles.databaseOpen).toHaveBeenCalledWith(config.databasePath, {
+		const databaseContext = {
 			rootDir: config.rootDir,
 			projectId: config.projectId,
 			projects: [
@@ -208,7 +208,8 @@ describe('MCP server startup', () => {
 				},
 			],
 			vcs: {available: false},
-		});
+		};
+		expect(doubles.databaseOpenForBuild).toHaveBeenCalledWith(config.databasePath, databaseContext, true);
 		expect(doubles.createAnalyticsRecorder).toHaveBeenCalledWith({
 			enabled: true,
 			path: config.analyticsPath,
@@ -259,7 +260,7 @@ describe('MCP server startup', () => {
 			config,
 			expect.objectContaining({rootDir: config.rootDir, projectId: config.projectId, vcs: {available: false}}),
 		);
-		expect(doubles.databaseOpen).not.toHaveBeenCalled();
+		expect(doubles.databaseOpenForBuild).not.toHaveBeenCalled();
 		expect(doubles.databaseOpenReadOnly).toHaveBeenCalledWith(
 			config.databasePath,
 			expect.objectContaining({rootDir: config.rootDir, projectId: config.projectId}),

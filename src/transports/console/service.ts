@@ -102,7 +102,7 @@ export class ConsoleService {
 	public static open(options: ConsoleServiceOptionsType): ConsoleService {
 		const {config} = options;
 		const logger = options.logger ?? createLogger({minimumLevel: config.logLevel});
-		const database = IndexDatabase.open(config.databasePath, {
+		const databaseContext = {
 			rootDir: config.rootDir,
 			projectId: config.projectId,
 			projects: configuredAdapters(config).map((adapter) => ({
@@ -111,7 +111,8 @@ export class ConsoleService {
 				projectFilePath: adapter.projectFilePath,
 			})),
 			vcs: readVcsProvenance(config.rootDir),
-		});
+		};
+		const database = IndexDatabase.openForBuild(config.databasePath, databaseContext, true);
 		const analytics = createAnalyticsRecorder({
 			enabled: config.analyticsEnabled,
 			path: config.analyticsPath,
@@ -124,6 +125,7 @@ export class ConsoleService {
 		const index = createCodeIndex(config, database, logger, {
 			analytics,
 			watch: true,
+			databaseContext,
 			adapters,
 			...(options.adapterDescriptors === undefined ? {} : {adapterDescriptors: options.adapterDescriptors}),
 		});

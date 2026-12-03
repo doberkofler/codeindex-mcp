@@ -104,6 +104,8 @@ export const recordFailedRefresh = (
 		cause: input.failure.cause,
 		stage: input.failure.stage,
 		errno: input.failure.errno,
+		sqliteCode: input.failure.sqliteCode,
+		sqliteOperation: input.failure.sqliteOperation,
 		adapter: input.failure.adapter,
 	});
 	recordSafely(input.analytics, 'build_failed', {
@@ -111,6 +113,8 @@ export const recordFailedRefresh = (
 		cause: input.failure.cause,
 		stage: input.failure.stage,
 		errno: input.failure.errno,
+		sqliteCode: input.failure.sqliteCode,
+		sqliteOperation: input.failure.sqliteOperation,
 		adapter: input.failure.adapter,
 		durationMs: input.durationMs,
 		...input.resources,
