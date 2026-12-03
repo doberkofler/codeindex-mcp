@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.0](https://github.com/doberkofler/codeindex-mcp/compare/v0.25.0...v0.26.0) (2026-12-03)
+
+### Fixed
+
+* **oracle:** resolve overloads using authored object inheritance ([d41068a](https://github.com/doberkofler/codeindex-mcp/commit/d41068ad229e9d4214e0bb68297937b7df5c100e)), closes [#167](https://github.com/doberkofler/codeindex-mcp/issues/167)
+* **storage:** refresh SQLite readers after first publication ([dfd097b](https://github.com/doberkofler/codeindex-mcp/commit/dfd097bf1e126585e2259d0b647112fae121af6a)), closes [#166](https://github.com/doberkofler/codeindex-mcp/issues/166)
+
 ## [0.25.0](https://github.com/doberkofler/codeindex-mcp/compare/v0.24.0...v0.25.0) (2026-12-03)
 
 ### Added
