@@ -5,6 +5,15 @@ const rules: Partial<typeof defaults.rules> = {};
 type OverrideType = Readonly<{files: readonly string[]; rules: Readonly<Record<string, 'off' | 'warn' | 'error'>>}>;
 const overrides: OverrideType[] = [
 	{
+		// Tests group actions and assertions by behavior. Keep the individual
+		// hook and test-block padding rules; the aggregate also enforces assertion padding.
+		files: ['**/*.test.ts', '**/*.test.tsx', '**/*.spec.ts', '**/*.spec.tsx'],
+		rules: {
+			'vitest/padding-around-all': 'off',
+			'vitest/padding-around-expect-groups': 'off',
+		},
+	},
+	{
 		// The browser console is local developer tooling. Page files keep one primary
 		// exported page and colocate small presentational sections; dense MUI layouts
 		// exceed the generic JSX depth limit without becoming harder to read.

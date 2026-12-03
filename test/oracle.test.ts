@@ -165,6 +165,7 @@ describe('Oracle index integration', () => {
 	afterAll(() => {
 		fixture.cleanup();
 	});
+
 	const firstSymbol = (
 		query: string,
 		exposure: 'published' | 'reachable' | 'visible' | 'internal' | 'any' = 'visible',

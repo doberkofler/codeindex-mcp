@@ -11,7 +11,7 @@
 		"@codeindex/adapter-oracle": "workspace:*",
 		"csv-parse": "7.0.3",
 		"csv-stringify": "6.9.0",
-		"oracledb": "26.0.0",
+		"oracledb": "26.1.0",
 		"zod": "4.6.7"
 	}
 }

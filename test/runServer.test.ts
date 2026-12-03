@@ -188,6 +188,7 @@ const cleanupRuntime = (): void => {
 
 describe('MCP server startup', () => {
 	beforeEach(resetRuntime);
+
 	afterEach(cleanupRuntime);
 
 	it('starts the watched index and MCP transport', async () => {
@@ -283,6 +284,7 @@ describe('MCP server startup', () => {
 
 describe('MCP server lifecycle', () => {
 	beforeEach(resetRuntime);
+
 	afterEach(cleanupRuntime);
 
 	it('closes the transport and index on a shutdown signal', async () => {

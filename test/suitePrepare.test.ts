@@ -96,6 +96,7 @@ const resetPreparation = (): void => {
 
 describe('benchmark suite preparation cloning', () => {
 	beforeEach(resetPreparation);
+
 	afterEach(cleanupTemporaryDirectories);
 
 	it('clones, reuses, installs, and records prepared projects', () => {
@@ -157,6 +158,7 @@ describe('benchmark suite preparation cloning', () => {
 
 describe('benchmark suite preparation validation', () => {
 	beforeEach(resetPreparation);
+
 	afterEach(cleanupTemporaryDirectories);
 
 	it('skips installation when requested', () => {

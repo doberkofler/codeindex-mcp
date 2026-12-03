@@ -283,6 +283,7 @@ const startJobs = (): ConsoleService => {
 
 describe('console service job execution', () => {
 	beforeEach(resetJobs);
+
 	afterEach(closeJobs);
 
 	const start = startJobs;
@@ -316,6 +317,7 @@ describe('console service job execution', () => {
 
 describe('console service job failures and retention', () => {
 	beforeEach(resetJobs);
+
 	afterEach(closeJobs);
 
 	const start = startJobs;
