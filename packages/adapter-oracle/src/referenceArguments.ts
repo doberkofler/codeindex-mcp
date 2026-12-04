@@ -178,17 +178,20 @@ export const typeReferencesOf = (state: OracleParserStateType, start: number, en
 		}
 	}
 
-	return declaredName === null
-		? []
-		: [
-				{
-					name: oracleNameOf({parts: declaredName.parts}),
-					range: state.cursor.rawRange(declaredName.startIndex, declaredName.endIndex),
-					rowType: false,
-					anchored: false,
-					...(state.cursor.word(state.cursor.previous(declaredName.startIndex), 'REF') ? {objectRef: true} : {}),
-				},
-			];
+	if (declaredName === null) {
+		return [];
+	}
+
+	const previous = state.cursor.previous(declaredName.startIndex);
+	return [
+		{
+			name: oracleNameOf({parts: declaredName.parts}),
+			range: state.cursor.rawRange(declaredName.startIndex, declaredName.endIndex),
+			rowType: false,
+			anchored: false,
+			...(previous >= start && state.cursor.word(previous, 'REF') ? {objectRef: true} : {}),
+		},
+	];
 };
 
 const STARRED_ITEM = new Set(['*']);

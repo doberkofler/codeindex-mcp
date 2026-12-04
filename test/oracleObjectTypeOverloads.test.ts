@@ -100,6 +100,38 @@ describe('conservative Oracle object type matching', () => {
 			cleanup();
 		}
 	});
+
+	it('selects the VARCHAR2 overload for a record field named REF', () => {
+		const {config, cleanup} = workspaceOf();
+
+		try {
+			writeFileSync(
+				path.join(config.rootDir, 'api.pks'),
+				`create package model.overloads as
+	procedure put(p_value "Payload");
+	procedure put(p_value varchar2);
+end overloads;
+/`,
+			);
+			writeFileSync(
+				path.join(config.rootDir, 'caller.prc'),
+				`create procedure model.run_calls is
+	type item_rec is record (Ref VARCHAR2(20), value REF leaf_t);
+	l_item item_rec;
+begin
+	model.overloads.put(l_item.Ref);
+	model.overloads.put(l_item.value);
+end run_calls;
+/`,
+			);
+
+			const facts = buildOracleFacts(config, scanOracleFacts(config));
+			expect(callTargetsOf(facts)).toStrictEqual([[5, 3]]);
+			expect(facts.diagnostics.filter(({code}) => code === ORACLE_DIAGNOSTIC.ambiguousOverload).map(({startLine}) => startLine)).toStrictEqual([6]);
+		} finally {
+			cleanup();
+		}
+	});
 });
 
 describe('Oracle authored object type overloads', () => {
