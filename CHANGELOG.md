@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.0](https://github.com/doberkofler/codeindex-mcp/compare/v0.26.0...v0.27.0) (2026-12-04)
+
+### Fixed
+
+* **oracle:** discover authored type specs by default ([8df9f5a](https://github.com/doberkofler/codeindex-mcp/commit/8df9f5a6c6570e17909ff6316ecef4e62d38df96)), references [#169](https://github.com/doberkofler/codeindex-mcp/issues/169) [#170](https://github.com/doberkofler/codeindex-mcp/issues/170)
+* **oracle:** distinguish REF modifiers from field names ([ef65b6f](https://github.com/doberkofler/codeindex-mcp/commit/ef65b6f4feb64c75dd7c14a9c37c08738257f1f4)), references [#168](https://github.com/doberkofler/codeindex-mcp/issues/168)
+
 ## [0.26.0](https://github.com/doberkofler/codeindex-mcp/compare/v0.25.0...v0.26.0) (2026-12-03)
 
 ### Fixed
