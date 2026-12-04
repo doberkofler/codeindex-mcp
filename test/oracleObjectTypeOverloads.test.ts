@@ -3,10 +3,9 @@ import path from 'node:path';
 
 import {buildOracleFacts, oracleExtractor, scanOracleFacts} from '@codeindex/adapter-oracle/index';
 import {ORACLE_DIAGNOSTIC} from '@codeindex/adapter-oracle/internals';
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 
 import {routeWatchEvent} from '../src/core/freshness/workspaceWatcher.ts';
-import {buildGeneration} from '../src/core/generation/buildGeneration.ts';
 import {createCodeIndex, type CodeIndex} from '../src/core/generation/codeIndex.ts';
 import {IndexDatabase} from '../src/core/storage/database.ts';
 import {testAdaptersFor} from './helpers/adapters.ts';
@@ -32,7 +31,7 @@ begin
 end run_calls;
 /`;
 
-const workspaceOf = (objectTypeSpecs: readonly string[] = ['types/**/*.tps']): ReturnType<typeof createFixtureConfig> => {
+const workspaceOf = (objectTypeSpecs?: readonly string[]): ReturnType<typeof createFixtureConfig> => {
 	const workspace = createFixtureConfig('oracle-project', [{name: 'app', project: 'oracle-index.json'}], 'oracle');
 	const {rootDir, projectFilePath} = workspace.config;
 
@@ -43,8 +42,9 @@ const workspaceOf = (objectTypeSpecs: readonly string[] = ['types/**/*.tps']): R
 			schemaVersion: 1,
 			dialect: '19c',
 			defaultSchema: 'APP',
-			include: ['api.pks', 'caller.prc'],
-			objectTypeSpecs,
+			extensions: ['.pks', '.prc', '.sql'],
+			include: (objectTypeSpecs?.length ?? 0) > 0 ? ['api.pks', 'caller.prc'] : ['api.pks', 'caller.prc', 'types/**/*'],
+			...(objectTypeSpecs === undefined ? {} : {objectTypeSpecs}),
 			exclude: ['**/generated/**'],
 		}),
 	);
@@ -54,6 +54,10 @@ const workspaceOf = (objectTypeSpecs: readonly string[] = ['types/**/*.tps']): R
 	writeFileSync(path.join(rootDir, 'types/child.tps'), CHILD);
 	writeFileSync(path.join(rootDir, 'types/leaf.tps'), LEAF);
 	writeFileSync(path.join(rootDir, 'types/generated/child.tps'), CHILD);
+	writeFileSync(path.join(rootDir, 'types/comment.tps'), `-- ${LEAF.trim().split('\n')[0]}\n`);
+	writeFileSync(path.join(rootDir, 'types/body.tps'), 'create type body model.leaf_t as end;\n/\n');
+	writeFileSync(path.join(rootDir, 'types/quoted.txt'), `begin execute immediate q'[${LEAF}]'; end;\n/\n`);
+	writeFileSync(path.join(rootDir, 'outside.tps'), LEAF);
 
 	return workspace;
 };
@@ -134,6 +138,42 @@ end run_calls;
 	});
 });
 
+describe('Oracle package records and object types', () => {
+	it('selects the package record overload when a schema object has the same name', () => {
+		const {config, cleanup} = workspaceOf();
+
+		try {
+			writeFileSync(
+				path.join(config.rootDir, 'api.pks'),
+				`create package model.overloads as
+	type child_t is record (value number);
+	procedure put(p_value child_t);
+	procedure put(p_value "Payload");
+end overloads;
+/`,
+			);
+			writeFileSync(
+				path.join(config.rootDir, 'caller.prc'),
+				`create procedure model.run_calls is
+	l_record model.overloads.child_t;
+	l_object leaf_t;
+begin
+	model.overloads.put(l_record);
+	model.overloads.put(l_object);
+end run_calls;
+/`,
+			);
+
+			expect(callTargetsOf(buildOracleFacts(config, scanOracleFacts(config)))).toStrictEqual([
+				[5, 3],
+				[6, 4],
+			]);
+		} finally {
+			cleanup();
+		}
+	});
+});
+
 describe('Oracle authored object type overloads', () => {
 	it('selects the exact authored and native targets, with no type symbols and no tie-break', () => {
 		const {config, cleanup} = workspaceOf();
@@ -163,7 +203,44 @@ describe('Oracle authored object type overloads', () => {
 		}
 	});
 
-	it('keeps the previous behavior when the manifest does not opt in', () => {
+	it('uses types from a SQL script and still publishes its ordinary declarations', () => {
+		const {config, cleanup} = workspaceOf();
+
+		try {
+			rmSync(path.join(config.rootDir, 'types/root.tps'));
+			rmSync(path.join(config.rootDir, 'types/leaf.tps'));
+			writeFileSync(
+				path.join(config.rootDir, 'types/install.sql'),
+				`${OBJECT_ROOT}create procedure model.mixed_script is begin null; end;\n/\n${LEAF.replace('create type', 'create /* spec */ type')}`,
+			);
+
+			const facts = buildOracleFacts(config, scanOracleFacts(config));
+			expect(facts.symbols.filter(({path: file}) => file === 'types/install.sql').map(({name}) => name)).toStrictEqual(['mixed_script']);
+			expect(callTargetsOf(facts)).toStrictEqual([
+				[5, 2],
+				[6, 3],
+			]);
+		} finally {
+			cleanup();
+		}
+	});
+});
+
+describe('Oracle object type discovery overrides', () => {
+	it('accepts explicit specs outside include', () => {
+		const {config, cleanup} = workspaceOf(['types/root.tps', 'types/child.tps', 'types/leaf.tps']);
+
+		try {
+			expect(callTargetsOf(buildOracleFacts(config, scanOracleFacts(config)))).toStrictEqual([
+				[5, 2],
+				[6, 3],
+			]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	it('disables discovery with an empty override even when the specs match include', () => {
 		const {config, cleanup} = workspaceOf([]);
 
 		try {
@@ -174,7 +251,9 @@ describe('Oracle authored object type overloads', () => {
 			cleanup();
 		}
 	});
+});
 
+describe('Oracle object type evidence lifecycle', () => {
 	it.each([
 		['unknown parent', 'create type model.child_t under missing_t (value number) not final;'],
 		['qualified namesake', 'create type model.child_t under other."Payload" (value number) not final;'],
@@ -199,45 +278,53 @@ describe('Oracle authored object type overloads', () => {
 		}
 	});
 
-	it('watches new evidence and republishes references after only the type spec changes', async () => {
+	it('republishes dependent calls when the watcher sees a type spec added, changed, or deleted', async () => {
 		const {config, cleanup} = workspaceOf();
 		const adapters = testAdaptersFor(config);
+		const childPath = path.join(config.rootDir, 'types/child.tps');
+		rmSync(childPath);
+
 		const database = IndexDatabase.open(config.databasePath, {
 			rootDir: config.rootDir,
 			projectFilePath: config.projectFilePath,
 			projectId: config.projectId,
 			extractorId: config.extractorId,
 		});
-		const index = createCodeIndex(config, database, silentLogger, {watch: false, adapters: adapters.adapters});
+		const index = createCodeIndex(config, database, silentLogger, {adapters: adapters.adapters, debounceMs: 20});
+		const waitForCalls = async (expected: readonly (readonly [number, number])[]): Promise<void> => {
+			await vi.waitFor(
+				() => {
+					expect(publishedCallsOf(index)).toStrictEqual(expected);
+				},
+				{timeout: 5000},
+			);
+		};
 
 		try {
 			const plan = oracleExtractor.createWatchPlan(config, null);
-			expect(routeWatchEvent([plan], 'add', 'types/new.tps')?.adapterIds).toStrictEqual(['oracle']);
+			expect(routeWatchEvent([plan], 'add', 'types/child.tps')?.adapterIds).toStrictEqual(['oracle']);
 			expect(routeWatchEvent([plan], 'add', 'types/generated/new.tps')).toBeNull();
-			expect(routeWatchEvent([plan], 'change', 'types/child.tps')?.paths).toStrictEqual(['types/child.tps']);
+			expect(routeWatchEvent([plan], 'add', 'outside.tps')).toBeNull();
 
-			const first = await buildGeneration({config, database, logger: silentLogger, adapters});
-			expect(publishedCallsOf(index)).toStrictEqual([
+			index.start();
+			await waitForCalls([[6, 3]]);
+
+			writeFileSync(childPath, CHILD);
+			await waitForCalls([
 				[5, 2],
 				[6, 3],
 			]);
 
-			const childPath = path.join(config.rootDir, 'types/child.tps');
 			const beforeEdit = scanOracleFacts(config);
 			writeFileSync(childPath, 'create type model.child_t as object (extra number) not final;');
 			expect(() => buildOracleFacts(config, beforeEdit)).toThrow('Object type specification changed during index build: types/child.tps');
-			const second = await buildGeneration({config, database, logger: silentLogger, adapters});
-			expect(second.outcome).toBe('published');
-			expect(second.revision).toBeGreaterThan(first.revision);
-			expect(publishedCallsOf(index)).toStrictEqual([
+			await waitForCalls([
 				[6, 3],
 				[7, 4],
 			]);
 
 			rmSync(childPath);
-			const third = await buildGeneration({config, database, logger: silentLogger, adapters});
-			expect(third.outcome).toBe('published');
-			expect(publishedCallsOf(index)).toStrictEqual([[6, 3]]);
+			await waitForCalls([[6, 3]]);
 		} finally {
 			await index.close();
 			cleanup();

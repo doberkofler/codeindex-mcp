@@ -158,6 +158,7 @@ const typeIdentityOf = (services: ResolutionServicesType, state: ResolveStateTyp
 		schema: schemaOf(target.state, located.declaration),
 		reference: target.reference,
 		localType: declaration?.declaration.kind,
+		localSymbolId: target.binding.symbolId,
 		fallback: canonicalType(declaration?.declaration.name.canonical ?? target.canonical),
 	});
 };
@@ -393,6 +394,7 @@ const parameterTypeIdentityOf = (
 				schema: schemaOf(resolved.state, candidate.declaration),
 				reference,
 				localType: target?.declaration.kind,
+				localSymbolId: resolved.binding.symbolId,
 				fallback: canonical,
 			});
 };

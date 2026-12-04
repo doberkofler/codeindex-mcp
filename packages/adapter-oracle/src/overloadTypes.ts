@@ -40,6 +40,7 @@ const NATIVE_JSON_TYPES = new Set(['JSON_ELEMENT_T', 'JSON_OBJECT_T', 'JSON_ARRA
 const NATIVE_JSON_OWNERS = new Set(['SYS', '"SYS"']);
 const NON_OBJECT_TYPES = new Set(['BOOLEAN', 'DATE', 'TIMESTAMP', 'INTERVAL', 'RAW', 'BLOB', 'BFILE', 'ROWID', 'UROWID']);
 const LOCAL_TYPES = new Set(['collection_type', 'record_type', 'ref_cursor_type', 'subtype']);
+const RECORD_TYPE_PREFIX = 'record:';
 
 export const canonicalType = (canonical: string): string => TYPE_EQUIVALENTS[canonical] ?? canonical;
 
@@ -62,7 +63,9 @@ export const typesCompatible = (argument: string, expected: string, exact: boole
 
 type ObjectCompatibilityType = 'compatible' | 'incompatible' | 'unknown' | 'not-applicable';
 
-const isKnownNonAuthoredType = (type: string): boolean => NATIVE_JSON_TYPES.has(type) || NON_OBJECT_TYPES.has(type) || familyOf(type) !== null;
+const isBuiltInType = (type: string): boolean => NATIVE_JSON_TYPES.has(type) || NON_OBJECT_TYPES.has(type) || familyOf(type) !== null;
+
+const isKnownNonAuthoredType = (type: string): boolean => type.startsWith(RECORD_TYPE_PREFIX) || isBuiltInType(type);
 
 const unrelatedTypes = (
 	argument: string,
@@ -103,11 +106,26 @@ export const objectCompatibility = (
 	return unrelatedTypes(argument, expected, actualAncestors, expectedAncestors);
 };
 
+const localTypeIdentityOf = (kind: OracleDeclarationType['kind'], symbolId: string | null, native: boolean, fallback: string): string | null => {
+	if (kind === 'record_type' && symbolId !== null) {
+		return `${RECORD_TYPE_PREFIX}${symbolId}`;
+	}
+
+	// Other local declarations can shadow built-in names without proving a type identity.
+	return native || isBuiltInType(fallback) ? null : fallback;
+};
+
 export const declaredTypeIdentityOf = (
 	hierarchy: ObjectTypeHierarchyType | undefined,
-	input: Readonly<{schema: string; reference: OracleTypeReferenceType; localType: OracleDeclarationType['kind'] | undefined; fallback: string}>,
+	input: Readonly<{
+		schema: string;
+		reference: OracleTypeReferenceType;
+		localType: OracleDeclarationType['kind'] | undefined;
+		localSymbolId: string | null;
+		fallback: string;
+	}>,
 ): string | null => {
-	const {schema, reference, localType, fallback} = input;
+	const {schema, reference, localType, localSymbolId, fallback} = input;
 
 	if (hierarchy === undefined) {
 		return fallback;
@@ -123,8 +141,7 @@ export const declaredTypeIdentityOf = (
 	const native = NATIVE_JSON_TYPES.has(nativeName);
 
 	if (localType !== undefined && LOCAL_TYPES.has(localType)) {
-		// Treat a shadowing PL/SQL type as opaque to object compatibility.
-		return native || isKnownNonAuthoredType(fallback) ? null : fallback;
+		return localTypeIdentityOf(localType, localSymbolId, native, fallback);
 	}
 
 	if (scoped !== null && hierarchy.has(scoped.key)) {

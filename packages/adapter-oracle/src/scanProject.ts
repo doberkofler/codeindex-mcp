@@ -1,22 +1,25 @@
 import {createHash} from 'node:crypto';
-import {realpathSync} from 'node:fs';
+import {readFileSync, realpathSync} from 'node:fs';
 import path from 'node:path';
 import {
 	type AdapterConfigType,
 	type AdapterExecutionContextType,
 	toRepositoryPath,
+	createCapturedSourceFileRecord,
 	createSourceFileRecord,
 	computeSourceHash,
+	decodeSourceBytes,
 	type ScanProjectResultType,
 	type ScanResultType,
 	type SourceFileType,
 } from '@codeindex/adapter-sdk';
 import {discoverOracleFiles, isOracleSourcePath, oracleArtifactContextHash, oracleManifestHash, readOracleManifest} from './manifest.ts';
+import {objectTypeSpecsOf} from './objectTypeHierarchy.ts';
 import {oracleParserIdOfConfig} from './parserBinding.ts';
 import {oracleParserIdentityOf} from './parserIdentity.ts';
 
 export const ORACLE_EXTRACTOR_ID = 'oracle';
-export const ORACLE_EXTRACTOR_VERSION = '0.6.0';
+export const ORACLE_EXTRACTOR_VERSION = '0.7.0';
 
 const {isAbsolute, relative, sep} = path;
 
@@ -75,9 +78,18 @@ const scanContext = (
 	const manifest = readOracleManifest(context.projectFilePath);
 	const discovery = discoverOracleFiles(config.rootDir, manifest.manifest);
 	executionContext?.throwIfCancellationRequested();
-	const files = discovery.files.map((file) => {
+	const files = discovery.files.flatMap((file) => {
 		executionContext?.throwIfCancellationRequested();
-		return createSourceFileRecord(file.absolutePath, config.rootDir);
+
+		if (file.kind !== 'type-spec-candidate') {
+			return [createSourceFileRecord(file.absolutePath, config.rootDir)];
+		}
+
+		const bytes = readFileSync(file.absolutePath);
+		const source = decodeSourceBytes(bytes);
+		return objectTypeSpecsOf(source, file.relativePath, manifest.canonicalSchema).length === 0
+			? []
+			: [createCapturedSourceFileRecord(file.absolutePath, config.rootDir, bytes, source)];
 	});
 	const identity = oracleParserIdentityOf(oracleParserIdOfConfig(config));
 	const hashInput = {

@@ -26,7 +26,7 @@ import {extractOracleDependencies} from './extractDependencies.ts';
 import {extractOracleSymbols, type OracleContextSymbolsType, type OracleParsedFileType} from './extractSymbols.ts';
 import {mergeAdapterStats, oraclePublicationStats} from './publicationStats.ts';
 import {oracleInputKind, readOracleManifest, type OracleManifestFileType} from './manifest.ts';
-import {buildObjectTypeHierarchy, readObjectTypeSpec} from './objectTypeHierarchy.ts';
+import {buildObjectTypeHierarchy, objectTypeSpecsOf, readObjectTypeSpecs, type ObjectTypeSpecType} from './objectTypeHierarchy.ts';
 import {assertOracleParserBinding, structuralOracleParserBinding, type OracleParserBindingType} from './parserBinding.ts';
 import {normalizeOracleQueryName} from './queryNames.ts';
 import {resolveOracleReferences} from './resolveReferences.ts';
@@ -44,7 +44,8 @@ const debug = debugFor('oracle');
  */
 const PARSE_DIGEST_KIND = 'oracle-parse-digest';
 
-const parseDigestOf = (parse: OracleParsedFileType['parse']): string => createHash('sha256').update(JSON.stringify(parse)).digest('hex');
+const parseDigestOf = (parse: OracleParsedFileType['parse'], typeSpecs: readonly ObjectTypeSpecType[]): string =>
+	createHash('sha256').update(JSON.stringify({parse, typeSpecs})).digest('hex');
 
 const parseDigestKindOf = (context: string): string => `${PARSE_DIGEST_KIND}:${context}`;
 
@@ -122,7 +123,7 @@ type ParsedContextInputsType = Readonly<{
 	parsed: readonly OracleParsedFileType[];
 	diagnostics: readonly DiagnosticType[];
 	sources: ReadonlyMap<string, string>;
-	typeSpecs: readonly NonNullable<ReturnType<typeof readObjectTypeSpec>>[];
+	typeSpecs: readonly ObjectTypeSpecType[];
 }>;
 
 const parseContextInputs = (
@@ -140,7 +141,7 @@ const parseContextInputs = (
 	const diagnostics: DiagnosticType[] = [];
 	const sources = new Map<string, string>();
 	const digestKind = parseDigestKindOf(context);
-	const typeSpecs: NonNullable<ReturnType<typeof readObjectTypeSpec>>[] = [];
+	const typeSpecs: ObjectTypeSpecType[] = [];
 
 	for (const file of scan.files) {
 		const kind = oracleInputKind(file.path, manifest.manifest);
@@ -151,22 +152,19 @@ const parseContextInputs = (
 
 		executionContext?.throwIfCancellationRequested();
 
-		if (kind === 'object-type-spec') {
-			const spec = readObjectTypeSpec(file, manifest.canonicalSchema);
-
-			if (spec !== null) {
-				typeSpecs.push(spec);
-			}
-
+		if (kind !== 'source') {
+			typeSpecs.push(...readObjectTypeSpecs(file, manifest.canonicalSchema));
 			continue;
 		}
 
 		const source = readFileSync(file.absolutePath, 'utf8');
+		const sourceSpecs = manifest.manifest.objectTypeSpecs === undefined ? objectTypeSpecsOf(source, file.path, manifest.canonicalSchema) : [];
+		typeSpecs.push(...sourceSpecs);
 		const parse = parser({source, path: file.path, defaultSchema: manifest.canonicalSchema});
 		const artifact = {contentSha256: file.sha256, kind: digestKind};
 
 		if (cache !== undefined && !cache.has(artifact)) {
-			cache.write({...artifact, payload: parseDigestOf(parse)});
+			cache.write({...artifact, payload: parseDigestOf(parse, sourceSpecs)});
 		}
 
 		parsed.push({path: file.path, parse});
@@ -200,12 +198,13 @@ const parseContext = (
 	const symbolsMs = Math.round(performance.now() - symbolsStartedAt);
 	executionContext?.throwIfCancellationRequested();
 	const referencesStartedAt = performance.now();
+	const useObjectTypes = typeSpecs.length > 0 || (manifest.manifest.objectTypeSpecs?.length ?? 0) > 0;
 	const references = resolveOracleReferences({
 		context: context.name,
 		defaultSchema: manifest.canonicalSchema,
 		files: symbols.analyses,
 		packages: symbols.packages,
-		...((manifest.manifest.objectTypeSpecs?.length ?? 0) === 0 ? {} : {objectTypes: buildObjectTypeHierarchy(typeSpecs)}),
+		...(useObjectTypes ? {objectTypes: buildObjectTypeHierarchy(typeSpecs)} : {}),
 		storedOnly: true,
 	});
 	const referencesMs = Math.round(performance.now() - referencesStartedAt);
@@ -383,13 +382,13 @@ const canReusePublishedFacts = (input: AdapterFactReuseInputType, binding: Oracl
 			const manifest = readOracleManifest(context.projectFilePath);
 			const inputKind = oracleInputKind(file.path, manifest.manifest);
 
-			if (inputKind === 'object-type-spec') {
-				// These inputs affect resolution across the context and have no source parser digest.
-				return false;
-			}
-
 			if (inputKind === null) {
 				continue;
+			}
+
+			if (inputKind !== 'source') {
+				// These inputs affect resolution across the context and have no source parser digest.
+				return false;
 			}
 
 			matched = true;
@@ -403,7 +402,8 @@ const canReusePublishedFacts = (input: AdapterFactReuseInputType, binding: Oracl
 
 			const source = readFileSync(file.absolutePath, 'utf8');
 			const parse = binding.parser({source, path: file.path, defaultSchema: manifest.canonicalSchema});
-			const digest = parseDigestOf(parse);
+			const typeSpecs = manifest.manifest.objectTypeSpecs === undefined ? objectTypeSpecsOf(source, file.path, manifest.canonicalSchema) : [];
+			const digest = parseDigestOf(parse, typeSpecs);
 
 			if (digest !== stored) {
 				return false;

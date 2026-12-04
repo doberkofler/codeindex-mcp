@@ -8,7 +8,7 @@ import {TokenCursor} from './tokenCursor.ts';
 import {tokenizeOracleSource} from './tokenize.ts';
 
 type ScopedNameType = Readonly<{schema: string; name: string; key: string}>;
-type ObjectTypeSpecType = Readonly<{
+export type ObjectTypeSpecType = Readonly<{
 	key: string;
 	definition: Readonly<{parent: string | null; extensible: boolean}> | null;
 }>;
@@ -31,12 +31,15 @@ export const scopedObjectTypeName = (parts: readonly OracleNamePartType[], defau
 	return {schema, name, key: JSON.stringify([identifierIdentity(schema), name])};
 };
 
-const typeNameIndexOf = (cursor: TokenCursor): number | null => {
-	if (!cursor.word(0, 'CREATE')) {
+// A prefilter only: tokenization distinguishes DDL from comments and literals.
+const POSSIBLE_TYPE_HEADER = /\bCREATE(?:\s+(?:OR|REPLACE|EDITIONABLE|NONEDITIONABLE)\b)*\s*(?:TYPE\b|\/\*|--)/iu;
+
+const typeNameIndexOf = (cursor: TokenCursor, start: number): number | null => {
+	if (!cursor.word(start, 'CREATE')) {
 		return null;
 	}
 
-	let index = cursor.word(1, 'OR') && cursor.word(2, 'REPLACE') ? 3 : 1;
+	let index = cursor.word(start + 1, 'OR') && cursor.word(start + 2, 'REPLACE') ? start + 3 : start + 1;
 
 	if (cursor.word(index, 'EDITIONABLE') || cursor.word(index, 'NONEDITIONABLE')) {
 		index += 1;
@@ -74,9 +77,7 @@ const extensibilityOf = (cursor: TokenCursor, start: number): boolean | null => 
 		index += negated ? 2 : 1;
 	}
 
-	index += cursor.text(index) === ';' ? 1 : 0;
-	index += cursor.isSlashBoundary(index) ? 1 : 0;
-	return cursor.eof(index) ? extensible : null;
+	return extensible;
 };
 
 const afterTypeOptions = (cursor: TokenCursor, start: number): number => {
@@ -102,34 +103,45 @@ const definitionOf = (cursor: TokenCursor, start: number, schema: string): Objec
 };
 
 /**
- * Reads the header of a single authored CREATE TYPE specification.
+ * Finds authored CREATE TYPE specifications without parsing type bodies.
  *
- * @param file - Scanned evidence file and digest.
+ * @param source - Authored source text.
+ * @param filePath - Workspace-relative path.
  * @param defaultSchema - Owner used by an unqualified CREATE TYPE.
- * @returns Scoped declaration with evidence when supported, or null without an identifiable declaration.
- * @throws {Error} When the scanned file changed before extraction.
+ * @returns Declared identities and the supported inheritance evidence.
  */
-export const readObjectTypeSpec = (file: SourceFileType, defaultSchema: string): ObjectTypeSpecType | null => {
+export const objectTypeSpecsOf = (source: string, filePath: string, defaultSchema: string): readonly ObjectTypeSpecType[] => {
+	if (!POSSIBLE_TYPE_HEADER.test(source)) {
+		return [];
+	}
+
+	const {tokens, diagnostics} = tokenizeOracleSource(source, filePath);
+	const cursor = new TokenCursor(tokens);
+	const conditional = tokens.some((token) => token.channel === 'visible' && token.text.toUpperCase() === '$IF');
+	const specs: ObjectTypeSpecType[] = [];
+
+	for (let index = 0; index < cursor.length; index += 1) {
+		const start = typeNameIndexOf(cursor, index);
+		const name = start === null ? null : cursor.readQualifiedName(start);
+		const scoped = name === null ? null : scopedObjectTypeName(name.parts, defaultSchema);
+
+		if (name !== null && scoped !== null) {
+			const definition = diagnostics.length > 0 || conditional ? null : definitionOf(cursor, name.nextIndex, scoped.schema);
+			specs.push({key: scoped.key, definition});
+		}
+	}
+
+	return specs;
+};
+
+export const readObjectTypeSpecs = (file: SourceFileType, defaultSchema: string): readonly ObjectTypeSpecType[] => {
 	const bytes = readFileSync(file.absolutePath);
 
 	if (createHash('sha256').update(bytes).digest('hex') !== file.sha256) {
 		throw new Error(`Object type specification changed during index build: ${file.path}`);
 	}
 
-	const {tokens, diagnostics} = tokenizeOracleSource(decodeSourceBytes(bytes), file.path);
-	const cursor = new TokenCursor(tokens);
-	const start = typeNameIndexOf(cursor);
-	const name = start === null ? null : cursor.readQualifiedName(start);
-	const scoped = name === null ? null : scopedObjectTypeName(name.parts, defaultSchema);
-
-	if (name === null || scoped === null) {
-		return null;
-	}
-
-	const conditional = tokens.some((token) => token.channel === 'visible' && token.text.toUpperCase() === '$IF');
-	const definition = diagnostics.length > 0 || conditional ? null : definitionOf(cursor, name.nextIndex, scoped.schema);
-
-	return {key: scoped.key, definition};
+	return objectTypeSpecsOf(decodeSourceBytes(bytes), file.path, defaultSchema);
 };
 
 const ancestorsOf = (definitions: ReadonlyMap<string, ObjectTypeSpecType['definition']>, key: string): readonly string[] | null => {

@@ -37,7 +37,10 @@ export type OracleManifestFileType = Readonly<{
 type OracleDiscoveredFileType = Readonly<{
 	absolutePath: string;
 	relativePath: string;
+	kind: OracleInputKindType;
 }>;
+
+type OracleInputKindType = 'source' | 'object-type-spec' | 'type-spec-candidate';
 
 export type OracleDiscoveryType = Readonly<{
 	files: readonly OracleDiscoveredFileType[];
@@ -93,25 +96,6 @@ export const readOracleManifest = (manifestPath: string): OracleManifestFileType
 const matchesAny = (relativePath: string, patterns: readonly string[]): boolean => patterns.some((pattern) => path.matchesGlob(relativePath, pattern));
 
 /**
- * Classifies matched inputs; explicitly opted-in evidence stays resolution-only.
- *
- * @param relativePath - Workspace-relative POSIX path.
- * @param manifest - Validated Oracle manifest.
- * @returns The matched input kind, or null when the path is outside scope.
- */
-export const oracleInputKind = (relativePath: string, manifest: OracleManifestType): 'source' | 'object-type-spec' | null => {
-	if (matchesAny(relativePath, manifest.exclude)) {
-		return null;
-	}
-
-	if (matchesAny(relativePath, manifest.objectTypeSpecs ?? [])) {
-		return 'object-type-spec';
-	}
-
-	return manifest.extensions.some((extension) => relativePath.endsWith(extension)) && matchesAny(relativePath, manifest.include) ? 'source' : null;
-};
-
-/**
  * Reports whether a path has an extension the Oracle adapter can publish.
  *
  * @param absolutePath - Candidate absolute path.
@@ -120,6 +104,33 @@ export const oracleInputKind = (relativePath: string, manifest: OracleManifestTy
  */
 export const isOracleSourcePath = (absolutePath: string, extensions: readonly string[] = DEFAULT_ORACLE_SOURCE_EXTENSIONS): boolean =>
 	extensions.some((extension) => absolutePath.endsWith(extension));
+
+/**
+ * Classifies paths and marks potential type-only inputs for content inspection.
+ *
+ * @param relativePath - Workspace-relative POSIX path.
+ * @param manifest - Validated Oracle manifest.
+ * @returns The matched input kind, or null when the path is outside scope.
+ */
+export const oracleInputKind = (relativePath: string, manifest: OracleManifestType): OracleInputKindType | null => {
+	if (matchesAny(relativePath, manifest.exclude)) {
+		return null;
+	}
+
+	if (matchesAny(relativePath, manifest.objectTypeSpecs ?? [])) {
+		return 'object-type-spec';
+	}
+
+	if (!matchesAny(relativePath, manifest.include)) {
+		return null;
+	}
+
+	if (isOracleSourcePath(relativePath, manifest.extensions)) {
+		return 'source';
+	}
+
+	return manifest.objectTypeSpecs === undefined ? 'type-spec-candidate' : null;
+};
 
 const walk = (directory: string, files: string[]): void => {
 	for (const entry of readdirSync(directory, {withFileTypes: true})) {
@@ -136,11 +147,11 @@ const walk = (directory: string, files: string[]): void => {
 };
 
 /**
- * Discovers deterministic, real-path source matches for one manifest.
+ * Finds real paths for sources and potential type specifications in one manifest.
  *
  * @param rootDir - Absolute indexed workspace root.
  * @param manifest - Validated Oracle manifest.
- * @returns Included files and the count of supported files excluded by the manifest.
+ * @returns Candidate inputs and the count of supported files excluded by the manifest.
  */
 export const discoverOracleFiles = (rootDir: string, manifest: OracleManifestType): OracleDiscoveryType => {
 	const candidates: string[] = [];
@@ -151,10 +162,13 @@ export const discoverOracleFiles = (rootDir: string, manifest: OracleManifestTyp
 	const objectTypeSpecs = manifest.objectTypeSpecs ?? [];
 
 	for (const candidate of candidates.sort()) {
-		if (
-			!isOracleSourcePath(candidate, manifest.extensions) &&
-			(objectTypeSpecs.length === 0 || !matchesAny(relative(rootDir, candidate).split(sep).join('/'), objectTypeSpecs))
-		) {
+		const workspacePath = relative(rootDir, candidate).split(sep).join('/');
+		const workspaceKind = oracleInputKind(workspacePath, manifest);
+
+		if (workspaceKind === null) {
+			if (isOracleSourcePath(workspacePath, manifest.extensions) || matchesAny(workspacePath, objectTypeSpecs)) {
+				excludedFileCount += 1;
+			}
 			continue;
 		}
 
@@ -167,9 +181,10 @@ export const discoverOracleFiles = (rootDir: string, manifest: OracleManifestTyp
 		}
 
 		const relativePath = relativeToRoot.split(sep).join('/');
+		const kind = relativePath === workspacePath ? workspaceKind : oracleInputKind(relativePath, manifest);
 
-		if (oracleInputKind(relativePath, manifest) !== null) {
-			files.push({absolutePath: realCandidate, relativePath});
+		if (kind !== null) {
+			files.push({absolutePath: realCandidate, relativePath, kind});
 		} else {
 			excludedFileCount += 1;
 		}

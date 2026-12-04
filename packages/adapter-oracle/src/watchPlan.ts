@@ -62,16 +62,18 @@ export const createOracleWatchPlan = (config: AdapterConfigType, scan: ScanResul
 			}),
 		),
 		scopes: manifests.flatMap(({manifest}) => {
+			const automatic = manifest.objectTypeSpecs === undefined;
 			const objectTypeRules = manifest.objectTypeSpecs?.map(globRule) ?? [];
+			const includeRules = manifest.include.map(globRule);
 			const excludeRules = [
 				...ORACLE_IGNORED_SEGMENTS.map((segment): AdapterWatchRuleType => ({kind: 'segment', segment, ignoreCase: true})),
 				...manifest.exclude.map(globRule),
 			];
 			const source = {
-				candidateRoots: uniqueSorted(manifest.include.map((pattern) => candidateRootOf(pattern, manifest.extensions))),
-				includeRules: manifest.include.map(globRule),
+				candidateRoots: uniqueSorted(manifest.include.map((pattern) => candidateRootOf(pattern, automatic ? undefined : manifest.extensions))),
+				includeRules,
 				excludeRules,
-				sourceRules: manifest.extensions.map((suffix): AdapterWatchRuleType => ({kind: 'suffix', suffix})),
+				sourceRules: automatic ? includeRules : manifest.extensions.map((suffix): AdapterWatchRuleType => ({kind: 'suffix', suffix})),
 			};
 
 			return objectTypeRules.length === 0
