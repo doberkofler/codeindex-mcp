@@ -30,7 +30,7 @@ const artifact = (artifactPath: string, sha256 = HASH_A): Readonly<{path: string
 
 type CountersType = Readonly<{probes: number; scans: number; extractions: number; factWrites: number}>;
 
-const TYPESCRIPT_PARSER = {id: 'typescript', version: '7.1.0-beta'} as const;
+const TYPESCRIPT_PARSER = {id: 'typescript', version: '7.1.1-rc'} as const;
 const ORACLE_PARSER = {id: 'structural', revision: '3', compilerVersion: 'oracle-static-3'} as const;
 
 const queryInputOf = (operation: (typeof RELEASE_QUERY_OPERATIONS)[number]): unknown => {

@@ -5,10 +5,14 @@ supports the acceptance evidence for issue #136.
 
 ## Pinned compiler
 
-`@codeindex/adapter-typescript` depends on the exact beta version
-`typescript@7.1.0-beta`. No dist-tag is used. Compiler provenance is reported from
-that package's own version export, so `index_status` and the persisted scan rows
-report `7.1.0-beta`.
+`@codeindex/adapter-typescript` depends on the exact version
+`typescript@7.1.1-rc`. No dist-tag is used, so the pin cannot move when Microsoft
+promotes a different build to `rc`. Compiler provenance is reported from that
+package's own version export, so `index_status` and the persisted scan rows report
+`7.1.1-rc`.
+
+The pin moves to the first stable 7.1 release once it exists and the gates in
+[RC revalidation](#typescript-71-rc-revalidation) are repeated against it.
 
 ## API surfaces
 
@@ -427,16 +431,56 @@ include that cost.
 
 ### Not claimed
 
-- TypeScript 7.1 RC or final: the pin is `7.1.0-beta` and nothing newer exists.
 - A release-reference before/after comparison for the persistent worker. The
   adapter now keeps the compiler session and updates it with `snapshot.update()`,
   but the pinned-public edit-to-fresh table above was measured before that
   change, so it must not be read as evidence for the warm path.
 
+## TypeScript 7.1 RC revalidation
+
+Measured 2026-12-11 against `typescript@7.1.1-rc` and `typescript@7.1.0-beta`
+alternating in the same session, same machine, after a discarded warm-up, with
+warm OS caches. Both builds ran the same checkout and the same adapter source;
+only the installed compiler differed.
+
+Pinned corpus `microsoft/TypeScript@050880ce`, project `src/compiler`
+(77 files, 17,028 symbols, 187,196 occurrences, 183 dependency edges, 8,856
+dependency bindings), three cold builds each:
+
+| Metric (median) | 7.1.0-beta | 7.1.1-rc |
+| --- | ---: | ---: |
+| Build wall time | 24,751 ms | 24,426 ms |
+| Scan | 143 ms | 145 ms |
+| Compiler | 594 ms | 492 ms |
+| Extraction | 12,254 ms | 11,901 ms |
+| Insertion | 10,615 ms | 10,670 ms |
+
+Fact parity: `file`, `content`, `symbol`, `symbol_name`, `symbol_name_site`,
+`symbol_name_context`, `symbol_context`, `occurrence`, `occurrence_context`,
+`definition_site`, `dependency_edge`, `dependency_binding`,
+`surface_binding_origin`, `diagnostic`, and `extraction_artifact` are
+byte-identical between the two builds. `project_context`, `indexed_project`, and
+`generation_file_digest` differ only in the generation id, its timestamp, and the
+config and input digests, which include the compiler version. That also means the
+upgrade invalidates every published generation and forces one full rebuild.
+
+Generated medium corpus (384 files), `codeindex-cli benchmark --profile medium`:
+
+| Metric | 7.1.0-beta | 7.1.1-rc |
+| --- | ---: | ---: |
+| Cold build | 1,516 ms | 1,467–1,500 ms |
+| Edit-to-fresh p50 / p95 | 1,091 / 1,209 ms | 1,078–1,092 / 1,199–1,212 ms |
+| Cold build, process-tree peak RSS | 0.52 GiB | 0.52 GiB |
+
+`pnpm verify` and `pnpm verify:references` pass with the RC pin. The reference
+gate reports 200 samples, precision 1, and no failures. The gain over the beta is
+inside run-to-run noise at these corpus sizes; the upgrade rests on the fact
+parity and on tracking the release line, not on measured speed.
+
 ## Outstanding before merge
 
-- Re-pin to the first TypeScript 7.1 release and re-run these gates. The beta pin
-  is deliberate but must not ship as a stable dependency without revalidation.
+- Re-pin to the first TypeScript 7.1 stable release and repeat the gates above.
+  The RC pin must not ship as a stable dependency without revalidation.
 - Re-run the pinned-corpus before/after campaign for the persistent worker on
   the release-reference machine. The previous edit-to-fresh numbers measured a
   fresh worker and a fresh compiler per edit.

@@ -42,6 +42,6 @@
 	},
 	"dependencies": {
 		"@codeindex/adapter-sdk": "workspace:*",
-		"typescript": "7.1.0-beta"
+		"typescript": "7.1.1-rc"
 	}
 }
