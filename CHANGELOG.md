@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.0](https://github.com/doberkofler/codeindex-mcp/compare/v0.27.2...v0.28.0) (2026-12-11)
+
 ## [0.27.2](https://github.com/doberkofler/codeindex-mcp/compare/v0.27.1...v0.27.2) (2026-12-08)
 
 ## [0.27.1](https://github.com/doberkofler/codeindex-mcp/compare/v0.27.0...v0.27.1) (2026-12-04)
