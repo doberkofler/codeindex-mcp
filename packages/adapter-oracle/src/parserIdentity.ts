@@ -19,7 +19,7 @@ const ORACLE_PARSER_IDS: readonly OracleParserIdType[] = ['structural', 'antlr']
 // The lexer is byte-identical at the parser pin; keep its identity to reuse structural indexes.
 const ORACLE_LEXER_GRAMMAR_REVISION = 'grammars-v4/c306207ac870e7c5a95763b518ba3e3a1ca61409';
 const ORACLE_PARSER_GRAMMAR_REVISION = 'grammars-v4/de38599628d221099c046e92962f70204d852b54';
-const ORACLE_RUNTIME_VERSION = 'antlr4ng@3.0.16';
+const ORACLE_RUNTIME_VERSION = 'antlr4ng@3.1.0';
 
 const IDENTITIES: Readonly<Record<OracleParserIdType, OracleParserIdentityType>> = {
 	structural: {

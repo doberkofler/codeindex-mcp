@@ -38,6 +38,6 @@
 	},
 	"dependencies": {
 		"@codeindex/adapter-sdk": "workspace:*",
-		"antlr4ng": "3.0.16"
+		"antlr4ng": "3.1.0"
 	}
 }
