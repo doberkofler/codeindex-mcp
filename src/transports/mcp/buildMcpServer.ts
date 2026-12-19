@@ -62,15 +62,15 @@ type ToolRegistrationType = Readonly<{
 	invoke: (args: unknown) => ToolEnvelopeType | Promise<ToolEnvelopeType>;
 }>;
 
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null;
+
 const sessionIdOf = (context: ServerContext): string | null => {
 	const request: unknown = context.mcpReq;
-	const meta = typeof request === 'object' && request !== null && '_meta' in request ? request['_meta'] : undefined;
+	const meta = isRecord(request) ? request['_meta'] : undefined;
 	const sessionId = typeof meta === 'object' && meta !== null && 'ai.opencode/sessionID' in meta ? meta['ai.opencode/sessionID'] : undefined;
 
 	return typeof sessionId === 'string' ? sessionId : (context.sessionId ?? null);
 };
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null;
 
 const dataOf = (envelope: ToolEnvelopeType): Readonly<Record<string, unknown>> | null => (envelope.ok && isRecord(envelope.data) ? envelope.data : null);
 

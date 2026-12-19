@@ -271,7 +271,7 @@ const referenceStep = (
 ): PlannedStepType | null => {
 	const settings = input.suite.referenceVerification;
 
-	if (settings === undefined || !settings.enabled) {
+	if (settings?.enabled !== true) {
 		return null;
 	}
 

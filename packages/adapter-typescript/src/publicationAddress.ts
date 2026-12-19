@@ -166,7 +166,7 @@ export const isStoredDeclaration = (node: ts.Node): boolean => {
 	return false;
 };
 
-const isNode = (value: unknown): value is ts.Node => typeof value === 'object' && value !== null && 'kind' in value && typeof value['kind'] === 'number';
+const isNode = (value: unknown): value is ts.Node => typeof value === 'object' && value !== null && 'kind' in value && typeof value.kind === 'number';
 
 export const nameNodeOf = (node: ts.Node): ts.Node | undefined => {
 	if (ts.isVariableDeclaration(node) || ts.isBindingElement(node) || ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {

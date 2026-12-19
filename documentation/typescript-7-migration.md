@@ -1,18 +1,17 @@
 # TypeScript 7.1 API migration
 
-Status: migration branch `feat/typescript-7-1-api`, not merged. This record
-supports the acceptance evidence for issue #136.
+This record tracks the migration and acceptance evidence for issue #136.
 
 ## Pinned compiler
 
-`@codeindex/adapter-typescript` depends on the exact version
-`typescript@7.1.1-rc`. No dist-tag is used, so the pin cannot move when Microsoft
-promotes a different build to `rc`. Compiler provenance is reported from that
-package's own version export, so `index_status` and the persisted scan rows report
-`7.1.1-rc`.
+The workspace root and `@codeindex/adapter-typescript` pin `typescript@7.1.2`.
+The adapter reads the compiler version from the package's version export for
+`index_status` and persisted scan rows.
 
-The pin moves to the first stable 7.1 release once it exists and the gates in
-[RC revalidation](#typescript-71-rc-revalidation) are repeated against it.
+The evaluation harness creates its own `typescript/sync` program and queries
+`getReferencedSymbolsForNode` independently of adapter code. The controlled
+implementation case selects references in explicit `implements` clauses.
+It does not test implicit structural compatibility.
 
 ## API surfaces
 
@@ -479,8 +478,8 @@ parity and on tracking the release line, not on measured speed.
 
 ## Outstanding before merge
 
-- Re-pin to the first TypeScript 7.1 stable release and repeat the gates above.
-  The RC pin must not ship as a stable dependency without revalidation.
+- Repeat the pinned-corpus fact comparison and performance measurements with
+  7.1.2. The RC measurements above apply only to the versions listed.
 - Re-run the pinned-corpus before/after campaign for the persistent worker on
   the release-reference machine. The previous edit-to-fresh numbers measured a
   fresh worker and a fresh compiler per edit.

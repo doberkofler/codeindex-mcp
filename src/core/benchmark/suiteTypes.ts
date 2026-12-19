@@ -39,7 +39,7 @@ const GeneratedProfilesSchema = z
 	)
 	.default([])
 	.refine((entries) => new Set(entries.map((entry) => entry.profile)).size === entries.length, {
-		message: 'generated profiles must be unique',
+		error: 'generated profiles must be unique',
 	});
 
 const isWorkspaceRelativePath = (value: string): boolean => {
@@ -111,10 +111,10 @@ const PublicProjectsSchema = z
 	)
 	.default([])
 	.refine((entries) => new Set(entries.map((entry) => entry.name)).size === entries.length, {
-		message: 'public project names must be unique',
+		error: 'public project names must be unique',
 	})
 	.refine((entries) => new Set(entries.map((entry) => entry.directory)).size === entries.length, {
-		message: 'public project directories must be unique',
+		error: 'public project directories must be unique',
 	});
 
 const ReferenceVerificationSchema = z.object({

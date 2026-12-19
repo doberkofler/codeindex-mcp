@@ -111,13 +111,13 @@ export class RefreshCoordinator {
 	public request(requestValue: RefreshChangeRequestType | RefreshReconcileRequestType | RefreshStartupRequestType): void;
 	public request(
 		requestValue: RefreshChangeRequestType | RefreshManualRequestType | RefreshReconcileRequestType | RefreshStartupRequestType,
-	): Promise<BuildReportType> | void {
+	): Promise<BuildReportType> | undefined {
 		if (requestValue.kind === 'manual') {
 			return this.#requestManual(requestValue);
 		}
 
 		if (this.#state.closed) {
-			return;
+			return undefined;
 		}
 
 		const now = this.#clock.now();
@@ -169,6 +169,7 @@ export class RefreshCoordinator {
 		}
 
 		this.#schedule();
+		return undefined;
 	}
 
 	public getSnapshot(): RefreshCoordinatorSnapshotType {

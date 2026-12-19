@@ -80,7 +80,7 @@ const parsePairs = (argv: readonly string[]): OptionValuesType => {
 			continue;
 		}
 
-		if (argument === undefined || !argument.startsWith('--')) {
+		if (argument?.startsWith('--') !== true) {
 			throw new Error(`Unknown argument: ${String(argument)}`);
 		}
 

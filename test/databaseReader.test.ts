@@ -23,7 +23,7 @@ const queryDefinition = (database: IndexDatabase, prepare: PrepareSpyType): Read
 		expect(database.getPublishedGeneration()).toMatchObject({id: GENERATION_ID, revision: 1});
 		expect(database.definitionSitesForSymbol(GENERATION_ID, SYMBOL_ID)).toHaveLength(1);
 		const [sql] = prepare.mock.lastCall ?? [];
-		if (sql === undefined || !sql.includes('from definition_site d')) {
+		if (sql?.includes('from definition_site d') !== true) {
 			throw new Error('Expected the definition-site lookup');
 		}
 

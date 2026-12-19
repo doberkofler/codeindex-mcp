@@ -393,8 +393,8 @@ describe('Oracle performance evidence', () => {
 		const directory = tempDirectory('codeindex-oracle-thresholds-');
 
 		try {
-			expect(thresholds.metrics['cold.wallMs']?.fail).toBe(30_000);
-			expect(thresholds.variance['rebuild.wallMs']?.warnCvPercent).toBe(20);
+			expect(thresholds.metrics['cold.wallMs']).toMatchObject({fail: 30_000});
+			expect(thresholds.variance['rebuild.wallMs']).toMatchObject({warnCvPercent: 20});
 			expect(OraclePerformanceThresholdsSchema.safeParse(thresholdsOf()).success).toBe(true);
 
 			const invalidPath = path.join(directory, 'thresholds.json');

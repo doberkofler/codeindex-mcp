@@ -141,7 +141,7 @@ const addRoot = (sink: FactSinkType, root: RootDraftType): void => {
 	sink.roots.push(root);
 };
 
-const isNode = (value: unknown): value is ts.Node => typeof value === 'object' && value !== null && 'kind' in value && typeof value['kind'] === 'number';
+const isNode = (value: unknown): value is ts.Node => typeof value === 'object' && value !== null && 'kind' in value && typeof value.kind === 'number';
 
 const exportClauseNames = (statement: ts.ExportDeclaration): readonly string[] => {
 	if (statement.exportClause === undefined) {

@@ -55,7 +55,7 @@ export const OraclePerformanceThresholdsSchema = z
 		variance: z.record(z.string(), VarianceThresholdSchema).default({}),
 	})
 	.refine((value) => Object.keys(value.metrics).length > 0, {
-		message: 'at least one metric threshold is required',
+		error: 'at least one metric threshold is required',
 		path: ['metrics'],
 	});
 

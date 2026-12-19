@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync, readdirSync, statSync} from 'node:fs';
 import path from 'node:path';
 import {describe, it} from 'vitest';
-import ts from 'typescript';
+import {declarationName, referenceFiles, referenceProgram} from './referenceProgram.ts';
 import {caseOf, type CaseType} from './schema.ts';
 import {loadSuite} from './suite.ts';
 
@@ -71,146 +71,7 @@ const PROBES: readonly ProbeType[] = [
 	},
 ];
 
-type LanguageServiceType = Readonly<{service: ts.LanguageService; program: ts.Program}>;
-
-const languageServiceOf = (root: string): LanguageServiceType => {
-	const configPath = path.join(root, 'tsconfig.json');
-	const config = ts.readConfigFile(configPath, (fileName) => ts.sys.readFile(fileName));
-
-	if (config.error !== undefined) {
-		throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, '\n'));
-	}
-
-	const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
-	const options: ts.CompilerOptions = {...parsed.options, noEmit: true};
-	const host: ts.LanguageServiceHost = {
-		getScriptFileNames: () => parsed.fileNames,
-		getScriptVersion: () => '1',
-		getScriptSnapshot: (fileName) => {
-			const text = ts.sys.readFile(fileName);
-
-			return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
-		},
-		getCurrentDirectory: () => root,
-		getCompilationSettings: () => options,
-		getDefaultLibFileName: (compilerOptions) => ts.getDefaultLibFilePath(compilerOptions),
-		fileExists: ts.sys.fileExists.bind(ts.sys),
-		readFile: ts.sys.readFile.bind(ts.sys),
-		readDirectory: ts.sys.readDirectory.bind(ts.sys),
-		directoryExists: ts.sys.directoryExists.bind(ts.sys),
-		getDirectories: ts.sys.getDirectories.bind(ts.sys),
-	};
-	const service = ts.createLanguageService(host, ts.createDocumentRegistry());
-	const program = service.getProgram();
-
-	if (program === undefined) {
-		throw new Error(`unable to create a program for ${root}`);
-	}
-
-	return {service, program};
-};
-
-const namedDeclarationOf = (program: ts.Program, file: string, name: string): Readonly<{sourceFile: ts.SourceFile; nameNode: ts.Node}> => {
-	const sourceFile = program.getSourceFile(path.join(FIXTURE_ROOT, file));
-
-	if (sourceFile === undefined) {
-		throw new Error(`fixture file is missing: ${file}`);
-	}
-
-	let found: ts.Node | undefined;
-
-	const visit = (node: ts.Node): void => {
-		const named =
-			ts.isVariableDeclaration(node) ||
-			ts.isClassDeclaration(node) ||
-			ts.isTypeAliasDeclaration(node) ||
-			ts.isInterfaceDeclaration(node) ||
-			ts.isFunctionDeclaration(node);
-
-		if (named && node.name?.getText(sourceFile) === name) {
-			found = node.name;
-		}
-
-		ts.forEachChild(node, visit);
-	};
-
-	visit(sourceFile);
-
-	if (found === undefined) {
-		throw new Error(`declaration ${name} is missing from ${file}`);
-	}
-
-	return {sourceFile, nameNode: found};
-};
-
-const enclosingNodeOf = (sourceFile: ts.SourceFile, position: number): ts.Node | undefined => {
-	const find = (node: ts.Node): ts.Node | undefined => {
-		if (position < node.getFullStart() || position >= node.getEnd()) {
-			return undefined;
-		}
-
-		for (const child of node.getChildren(sourceFile)) {
-			const found = find(child);
-
-			if (found !== undefined) {
-				return found;
-			}
-		}
-
-		return node;
-	};
-
-	return find(sourceFile);
-};
-
-const inImportOrExport = (sourceFile: ts.SourceFile, position: number): boolean => {
-	let node = enclosingNodeOf(sourceFile, position);
-
-	while (node !== undefined) {
-		if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-			return true;
-		}
-
-		node = node.parent;
-	}
-
-	return false;
-};
-
 const posixRelativeOf = (absolute: string): string => path.relative(path.resolve(EVALUATION_ROOT, '..'), absolute).split(path.sep).join('/');
-
-const truthFilesOf = (language: LanguageServiceType, probe: ProbeType): readonly string[] => {
-	const absoluteFile = path.join(FIXTURE_ROOT, probe.file);
-	const {nameNode} = namedDeclarationOf(language.program, probe.file, probe.name);
-	const position = nameNode.getStart();
-
-	if (probe.kind === 'implementations') {
-		const implementations = language.service.getImplementationAtPosition(absoluteFile, position) ?? [];
-
-		return [...new Set(implementations.map((implementation) => posixRelativeOf(implementation.fileName)))].sort();
-	}
-
-	const symbols = language.service.findReferences(absoluteFile, position) ?? [];
-	const files = new Set<string>();
-
-	for (const symbol of symbols) {
-		for (const reference of symbol.references) {
-			if (reference.isDefinition === true) {
-				continue;
-			}
-
-			const sourceFile = language.program.getSourceFile(reference.fileName);
-
-			if (sourceFile === undefined || inImportOrExport(sourceFile, reference.textSpan.start)) {
-				continue;
-			}
-
-			files.add(posixRelativeOf(reference.fileName));
-		}
-	}
-
-	return [...files].sort();
-};
 
 const sourceFilesOf = (directory: string): readonly string[] =>
 	readdirSync(directory)
@@ -264,14 +125,20 @@ const grepMeasurementOf = (identifier: string, expected: readonly string[]): Gre
 	};
 };
 
-const language = languageServiceOf(FIXTURE_ROOT);
+const program = referenceProgram(FIXTURE_ROOT);
 
 describe('semantic', () => {
 	it('controlled TypeScript fixture compiles without diagnostics', () => {
-		const diagnostics = ts.getPreEmitDiagnostics(language.program);
+		const diagnostics = [
+			...program.getConfigFileParsingDiagnostics(),
+			...program.getProgramDiagnostics(),
+			...program.getGlobalDiagnostics(),
+			...program.getSyntacticDiagnostics(),
+			...program.getSemanticDiagnostics(),
+		];
 
 		assert.deepEqual(
-			diagnostics.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')),
+			diagnostics.map((diagnostic) => diagnostic.text),
 			[],
 		);
 	});
@@ -291,7 +158,10 @@ describe('semantic', () => {
 	it.each(PROBES)('$caseId matches the language service and admits no exact identifier grep', (probe) => {
 		const testCase = caseOfId(probe.caseId);
 		const expected = [...testCase.expectedFiles].sort();
-		const truth = truthFilesOf(language, probe);
+		const name = declarationName(program, path.join(FIXTURE_ROOT, probe.file), probe.name);
+		const truth = referenceFiles(program, name, probe.kind === 'implementations')
+			.map((file) => posixRelativeOf(file))
+			.sort();
 
 		assert.equal(testCase.class, 'semantic');
 		assert.deepEqual(testCase.scope, [`${FIXTURE_PREFIX}/src/**`]);
