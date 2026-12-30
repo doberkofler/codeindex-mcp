@@ -268,10 +268,7 @@ describe('repository', () => {
 				testCase.check.args.some((argument) => argument.startsWith('test/')),
 				`${testCase.id} check does not run a test file`,
 			);
-			assert.ok(
-				testCase.check.args.some((argument) => argument === '--coverage.enabled=false'),
-				`${testCase.id} check must disable unrelated coverage thresholds`,
-			);
+			assert.ok(testCase.check.args.includes('--coverage.enabled=false'), `${testCase.id} check must disable unrelated coverage thresholds`);
 
 			const testFile = testCase.check.args.find((argument) => argument.startsWith('test/'));
 

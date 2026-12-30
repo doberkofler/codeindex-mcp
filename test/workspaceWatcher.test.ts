@@ -105,7 +105,7 @@ const waitForRoute = async (workspace: WorkspaceType, expected: readonly string[
 const waitForInvalidation = async (workspace: WorkspaceType): Promise<void> => {
 	await vi.waitFor(
 		() => {
-			expect(workspace.changes.some((paths) => paths === null)).toBe(true);
+			expect(workspace.changes).toContain(null);
 		},
 		{timeout: 3000, interval: 25},
 	);

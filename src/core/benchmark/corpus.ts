@@ -65,7 +65,10 @@ export const benchmarkCorpusCounts = (profile: BenchmarkProfileType): BenchmarkC
 	};
 };
 
-export const isBenchmarkProfile = (value: string): value is BenchmarkProfileType => PROFILE_NAMES.some((name) => name === value);
+export const isBenchmarkProfile = (value: string): value is BenchmarkProfileType => {
+	const names: readonly string[] = PROFILE_NAMES;
+	return names.includes(value);
+};
 
 const pad = (value: number, width: number): string => String(value).padStart(width, '0');
 

@@ -5,7 +5,10 @@ import packageManifest from './package.json' with {type: 'json'};
 const ENTRY_NAMES = ['mcp', 'cli', 'console'] as const;
 type EntryNameType = (typeof ENTRY_NAMES)[number];
 
-const isEntryName = (value: string): value is EntryNameType => ENTRY_NAMES.some((name) => name === value);
+const isEntryName = (value: string): value is EntryNameType => {
+	const names: readonly string[] = ENTRY_NAMES;
+	return names.includes(value);
+};
 
 const requireEntryName = (value: string): EntryNameType => {
 	if (isEntryName(value)) {

@@ -43,7 +43,7 @@ const asStages = (value: unknown): BuildStagesType | null => {
 		publicationMs: numericField(value, 'publicationMs'),
 	};
 
-	if (Object.values(stages).some((stage) => stage === null)) {
+	if (Object.values(stages).includes(null)) {
 		return null;
 	}
 

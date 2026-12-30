@@ -61,7 +61,7 @@ export const readOracleLiveSettings = (environment: NodeJS.ProcessEnv, input: Or
 	const connectionValues = [parsed.data.ORACLE_SERVER, parsed.data.ORACLE_USER, parsed.data.ORACLE_PASSWORD];
 	const approval = input.approval ?? parsed.data.CODE_INDEX_ORACLE_APPROVAL ?? null;
 
-	if (approval !== null && connectionValues.some((value) => value === undefined)) {
+	if (approval !== null && connectionValues.includes(undefined)) {
 		throw new Error('Oracle live qualification apply requires ORACLE_SERVER, ORACLE_USER, and ORACLE_PASSWORD');
 	}
 
