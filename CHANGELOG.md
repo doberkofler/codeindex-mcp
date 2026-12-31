@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.1](https://github.com/doberkofler/codeindex-mcp/compare/v0.29.0...v0.29.1) (2026-12-31)
+
+### Fixed
+
+* remove redundant evaluation fixture manifest ([83a126f](https://github.com/doberkofler/codeindex-mcp/commit/83a126f7432571140bbd223f0c5ea76e20bca3ce))
+
 ## [0.29.0](https://github.com/doberkofler/codeindex-mcp/compare/v0.28.1...v0.29.0) (2026-12-19)
 
 ## [0.28.1](https://github.com/doberkofler/codeindex-mcp/compare/v0.28.0...v0.28.1) (2026-12-17)
