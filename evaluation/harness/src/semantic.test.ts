@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {readFileSync, readdirSync, statSync} from 'node:fs';
+import {existsSync, readFileSync, readdirSync, statSync} from 'node:fs';
 import path from 'node:path';
 import {describe, it} from 'vitest';
 import {declarationName, referenceFiles, referenceProgram} from './referenceProgram.ts';
@@ -141,6 +141,14 @@ describe('semantic', () => {
 			diagnostics.map((diagnostic) => diagnostic.text),
 			[],
 		);
+	});
+
+	it('controlled TypeScript fixture inherits the repository module metadata', () => {
+		assert.equal(existsSync(path.join(FIXTURE_ROOT, 'package.json')), false);
+		const metadata = program.getSourceFileMetadata(path.join(FIXTURE_ROOT, 'src', 'renamed', 'source.ts'));
+		assert.ok(metadata);
+		assert.equal(metadata.packageJsonType, 'module');
+		assert.equal(path.resolve(metadata.packageJsonDirectory), path.resolve(EVALUATION_ROOT, '..'));
 	});
 
 	it('controlled semantic suite loads six semantic cases', () => {
