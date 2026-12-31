@@ -93,6 +93,13 @@ Do not add a language-specific branch to the core.
 Tests use temporary workspaces and temporary SQLite files. Never point a test at
 a real checkout. Keep test output quiet.
 
+Test fixture manifests and lockfiles use the `.fixture` suffix, such as
+`package.json.fixture` or `pnpm-lock.yaml.fixture`. Copy fixtures with
+`test/helpers/fixtureFiles.ts`; it materializes templates inside the temporary
+workspace and rejects raw manifests or lockfiles in `test/fixtures/`, so workspace
+tools do not treat fixtures as maintained projects. Reviewed evaluation fixtures
+under `evaluation/fixtures/` remain real inputs and are not materialized this way.
+
 ## Dogfooding
 
 This repository registers its own MCP server in `.opencode/opencode.jsonc`. The

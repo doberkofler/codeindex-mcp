@@ -1,4 +1,4 @@
-import {cpSync, mkdtempSync, realpathSync, rmSync} from 'node:fs';
+import {mkdtempSync, realpathSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {type ConfigType} from '../../src/core/config/config.ts';
@@ -6,6 +6,7 @@ import {createCodeIndex, type CodeIndex} from '../../src/core/generation/codeInd
 import {buildGeneration} from '../../src/core/generation/buildGeneration.ts';
 import {IndexDatabase} from '../../src/core/storage/database.ts';
 import {testAdaptersFor} from './adapters.ts';
+import {copyFixture} from './fixtureFiles.ts';
 import {silentLogger} from './silentLogger.ts';
 
 export {silentLogger} from './silentLogger.ts';
@@ -30,7 +31,7 @@ export const createFixtureConfig = (
 	const temporaryRoot = mkdtempSync(path.join(tmpdir(), 'code-index-test-'));
 	const workspace = path.join(temporaryRoot, 'workspace');
 
-	cpSync(path.join(import.meta.dirname, '..', 'fixtures', fixtureName), workspace, {recursive: true});
+	copyFixture(path.join(import.meta.dirname, '..', 'fixtures', fixtureName), workspace);
 
 	const rootDir = realpathSync(workspace);
 	const projectContexts = projects.map((project) => ({

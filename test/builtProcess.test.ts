@@ -1,9 +1,10 @@
-import {appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from '@modelcontextprotocol/client';
 import {afterEach, describe, expect, it} from 'vitest';
+import {copyFixture} from './helpers/fixtureFiles.ts';
 import {type EnvelopeType, textOf} from './helpers/mcpConnection.ts';
 import {descendantPidsOf, waitForProcessExit} from './helpers/processDescendants.ts';
 import {type ProcessExitType, TappedStdioTransport} from './helpers/tappedStdioTransport.ts';
@@ -195,7 +196,7 @@ const createWorkspace = (): WorkspaceType => {
 	const temporaryRoot = mkdtempSync(path.join(tmpdir(), 'code-index-system-'));
 	const root = path.join(temporaryRoot, 'workspace');
 
-	cpSync(path.join(import.meta.dirname, 'fixtures', 'simple-project'), root, {recursive: true});
+	copyFixture(path.join(import.meta.dirname, 'fixtures', 'simple-project'), root);
 
 	return {
 		root,

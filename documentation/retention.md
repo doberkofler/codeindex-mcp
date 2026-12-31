@@ -15,7 +15,7 @@ runs, and qualification runs therefore converge instead of accumulating.
 | Evaluation workspace and database | At most 4 entries and 24 hours of age below one evaluation state root. | `codeindex-cli clean --all` |
 | Evaluation report | At most 5 result entries and 30 days of age below one evaluation state root. | `codeindex-cli clean --all` |
 | Oracle evidence bundle | Every bundle referenced by a committed Oracle descriptor is retained. Other bundles below `oracle-live` are superseded and removable. | `oracleEvidencePlan`, `clean --all` |
-| Repository output | Not managed. `dist`, `coverage`, `release-artifacts`, benchmark results, and checked-in evaluation workspaces are owned by the build and release tooling. | `clean` reports the category as declined |
+| Repository output | Not managed. `dist`, `coverage`, `release-artifacts`, benchmark results, and legacy repository-local evaluation residue are owned by the build and release tooling. New evaluation state is created outside the primary checkout. | `clean` reports the category as declined |
 
 ## `codeindex-cli clean`
 

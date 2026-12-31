@@ -1,4 +1,4 @@
-import {cpSync, existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -8,6 +8,7 @@ import {describe, expect, it} from 'vitest';
 import {verifyPublishedIndex} from '../src/core/generation/verifyIndex.ts';
 import {IndexDatabase} from '../src/core/storage/database.ts';
 import {BUILD_LEASE_TTL_MS} from '../src/core/storage/databaseLease.ts';
+import {copyFixture} from './helpers/fixtureFiles.ts';
 import {type EnvelopeType, textOf} from './helpers/mcpConnection.ts';
 import {type ProcessExitType, TappedStdioTransport} from './helpers/tappedStdioTransport.ts';
 
@@ -75,7 +76,7 @@ const createWorkspace = (): WorkspaceType => {
 	const temporaryRoot = mkdtempSync(path.join(tmpdir(), 'code-index-lease-'));
 	const root = path.join(temporaryRoot, 'workspace');
 
-	cpSync(path.join(import.meta.dirname, 'fixtures', 'simple-project'), root, {recursive: true});
+	copyFixture(path.join(import.meta.dirname, 'fixtures', 'simple-project'), root);
 
 	return {
 		root,

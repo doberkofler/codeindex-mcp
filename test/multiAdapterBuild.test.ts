@@ -1,4 +1,4 @@
-import {cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -15,6 +15,7 @@ import {scopedFactIdOf} from '../src/core/storage/factIdentity.ts';
 import {adapterSetOf, testAdaptersFor} from './helpers/adapters.ts';
 import {type AdapterSetType} from '../src/adapters/loader.ts';
 import {silentLogger} from './helpers/fixture.ts';
+import {copyFixture} from './helpers/fixtureFiles.ts';
 
 const {join} = path;
 
@@ -24,8 +25,8 @@ const createWorkspace = (): WorkspaceType => {
 	const temporaryRoot = mkdtempSync(join(tmpdir(), 'code-index-multi-'));
 	const root = join(temporaryRoot, 'workspace');
 
-	cpSync(join(import.meta.dirname, 'fixtures', 'simple-project'), root, {recursive: true});
-	cpSync(join(import.meta.dirname, 'fixtures', 'oracle-project', 'database'), join(root, 'database'), {recursive: true});
+	copyFixture(join(import.meta.dirname, 'fixtures', 'simple-project'), root);
+	copyFixture(join(import.meta.dirname, 'fixtures', 'oracle-project', 'database'), join(root, 'database'));
 	writeFileSync(join(root, 'oracle-index.json'), readFileSync(join(import.meta.dirname, 'fixtures', 'oracle-project', 'oracle-index.json')));
 
 	return {
@@ -183,7 +184,7 @@ describe('multi-adapter build', () => {
 	it('namespaces identical adapter-local identifiers and persists bounded provenance', async () => {
 		const workspace = createWorkspace();
 		({cleanup} = workspace);
-		cpSync(join(import.meta.dirname, 'fixtures', 'simple-project'), join(workspace.root, 'second'), {recursive: true});
+		copyFixture(join(import.meta.dirname, 'fixtures', 'simple-project'), join(workspace.root, 'second'));
 		const first = adapterOf('typescript', workspace.root, 'tsconfig.json', 'app');
 		const second = adapterOf('alt', join(workspace.root, 'second'), 'tsconfig.json', 'second');
 		const config = configOf(workspace, [first, second]);
@@ -242,7 +243,7 @@ describe('multi-adapter build', () => {
 	it('reuses one unchanged adapter while re-extracting the edited adapter', async () => {
 		const workspace = createWorkspace();
 		({cleanup} = workspace);
-		cpSync(join(import.meta.dirname, 'fixtures', 'simple-project'), join(workspace.root, 'second'), {recursive: true});
+		copyFixture(join(import.meta.dirname, 'fixtures', 'simple-project'), join(workspace.root, 'second'));
 		const built: string[] = [];
 		const extractors = [wrappedTypeScript('typescript', built), wrappedTypeScript('alt', built)];
 		const config = configOf(workspace, [
@@ -299,7 +300,7 @@ describe('multi-adapter coverage and ownership', () => {
 				return buildTypeScriptFacts(config, scan);
 			},
 		};
-		cpSync(join(import.meta.dirname, 'fixtures', 'simple-project'), join(workspace.root, 'optional'), {recursive: true});
+		copyFixture(join(import.meta.dirname, 'fixtures', 'simple-project'), join(workspace.root, 'optional'));
 		const config = configOf(workspace, [
 			adapterOf('typescript', workspace.root, 'tsconfig.json', 'app'),
 			{...adapterOf('optional', join(workspace.root, 'optional'), 'tsconfig.json', 'optional'), required: false},

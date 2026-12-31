@@ -1,4 +1,4 @@
-import {cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,7 @@ import {buildGeneration} from '../src/core/generation/buildGeneration.ts';
 import {IndexDatabase} from '../src/core/storage/database.ts';
 import {adapterSetOf} from './helpers/adapters.ts';
 import {silentLogger} from './helpers/fixture.ts';
+import {copyFixture} from './helpers/fixtureFiles.ts';
 
 const {join} = path;
 
@@ -20,8 +21,8 @@ const createWorkspace = (): WorkspaceType => {
 	const temporaryRoot = mkdtempSync(join(tmpdir(), 'code-index-partial-'));
 	const root = join(temporaryRoot, 'workspace');
 
-	cpSync(join(import.meta.dirname, 'fixtures', 'simple-project'), root, {recursive: true});
-	cpSync(join(import.meta.dirname, 'fixtures', 'oracle-project', 'database'), join(root, 'database'), {recursive: true});
+	copyFixture(join(import.meta.dirname, 'fixtures', 'simple-project'), root);
+	copyFixture(join(import.meta.dirname, 'fixtures', 'oracle-project', 'database'), join(root, 'database'));
 	writeFileSync(join(root, 'oracle-index.json'), readFileSync(join(import.meta.dirname, 'fixtures', 'oracle-project', 'oracle-index.json')));
 
 	return {

@@ -1,4 +1,4 @@
-import {cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {buildGeneration} from '../../src/core/generation/buildGeneration.ts';
@@ -6,6 +6,7 @@ import {createCodeIndex, type CodeIndex} from '../../src/core/generation/codeInd
 import {type AdapterConfigType, type ConfigType} from '../../src/core/config/config.ts';
 import {IndexDatabase} from '../../src/core/storage/database.ts';
 import {testAdaptersFor} from './adapters.ts';
+import {copyFixture} from './fixtureFiles.ts';
 import {silentLogger} from './silentLogger.ts';
 
 const {join} = path;
@@ -40,8 +41,8 @@ export const createMultiAdapterWorkspace = async (typescriptFixture = 'simple-pr
 	const temporaryRoot = mkdtempSync(join(tmpdir(), 'code-index-multi-query-'));
 	const root = join(temporaryRoot, 'workspace');
 
-	cpSync(join(import.meta.dirname, '..', 'fixtures', typescriptFixture), root, {recursive: true});
-	cpSync(join(import.meta.dirname, '..', 'fixtures', 'oracle-project', 'database'), join(root, 'database'), {recursive: true});
+	copyFixture(join(import.meta.dirname, '..', 'fixtures', typescriptFixture), root);
+	copyFixture(join(import.meta.dirname, '..', 'fixtures', 'oracle-project', 'database'), join(root, 'database'));
 	writeFileSync(join(root, 'oracle-index.json'), readFileSync(join(import.meta.dirname, '..', 'fixtures', 'oracle-project', 'oracle-index.json')));
 
 	const realRoot = realpathSync(root);
